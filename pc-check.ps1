@@ -1,5 +1,8 @@
 ﻿<#
-  PC 진단  v0.3
+  PC 진단 (PC Check)  v0.4
+
+  - 화면·보고서는 한국어 또는 영어로 나옵니다. 처음에는 윈도우 언어를 따르고, 고치기 창의 [Language / 언어] 버튼으로 바꿀 수 있습니다.
+    (직접 정하기: -Lang ko 또는 -Lang en)
 
   - 점검(진단)은 PC 설정을 하나도 바꾸지 않습니다. 정보를 읽기만 합니다.
   - 점검이 끝나면 '고치기' 창이 열립니다. 거기서 직접 고르거나 [자동 최적화]를 누른 항목만 바뀝니다.
@@ -13,12 +16,115 @@
     %LOCALAPPDATA%\PC-Check\last-result.json 에 저장합니다. (지워도 문제없습니다.)
   - TXT/HTML/JSON 파일에는 와이파이 이름, 시리얼 번호, 사용자 이름, 컴퓨터 이름을 넣지 않습니다.
 #>
-param([switch]$NoElevate)
+param([switch]$NoElevate, [string]$Lang = '', [switch]$SetLanguage)
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
-$ScriptVersion         = '0.3.9'
+$ScriptVersion         = '0.4.0'
 $RunTime               = Get-Date -Format 'yyyy-MM-dd HH:mm'
+
+# ============================================================
+# 언어 (Language)
+#   - 화면·보고서 글자는 한국어(ko) 또는 영어(en)로 나옵니다.
+#   - 정하는 순서: -Lang ko|en  →  %LOCALAPPDATA%\PC-Check\settings.json 의 Language(auto/ko/en)  →  윈도우 표시 언어
+#   - 고치기 창의 [Language / 언어] 버튼으로 바꿀 수 있습니다(다음 점검부터 적용).
+#   - 내부 판정 값(상태·분류·항목 이름)은 한국어 그대로 두고, 보여 줄 때만 Tk 로 바꿉니다(지난번 비교·테스트용).
+# ============================================================
+function Get-SettingsPath {
+  if (-not $env:LOCALAPPDATA) { return $null }
+  return (Join-Path (Join-Path $env:LOCALAPPDATA 'PC-Check') 'settings.json')
+}
+
+function Get-LangSetting {
+  $p = Get-SettingsPath
+  if (-not $p -or -not (Test-Path -LiteralPath $p)) { return 'auto' }
+  try {
+    $v = [string](([System.IO.File]::ReadAllText($p) | ConvertFrom-Json).Language)
+    if ($v -eq 'ko' -or $v -eq 'en') { return $v }
+  } catch { }
+  return 'auto'
+}
+
+function Save-LangSetting([string]$Value) {
+  $p = Get-SettingsPath
+  if (-not $p) { return $false }
+  try {
+    $dir = Split-Path -Parent $p
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null }
+    $obj = [ordered]@{ Language = $Value }
+    [System.IO.File]::WriteAllText($p, ($obj | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($true)))
+    return $true
+  } catch { return $false }
+}
+
+function Resolve-Lang([string]$Arg) {
+  if ($Arg -eq 'ko' -or $Arg -eq 'en') { return $Arg }
+  if ($env:PCDIAG_TESTMODE -eq '1') {
+    if ($env:PCDIAG_LANG -eq 'en') { return 'en' }
+    return 'ko'
+  }
+  $s = Get-LangSetting
+  if ($s -ne 'auto') { return $s }
+  try { if ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'ko') { return 'ko' } } catch { return 'ko' }
+  return 'en'
+}
+
+$UiLang = Resolve-Lang $Lang
+$LangChanged = $false
+
+# 글자 고르기: (Txt '한국어' 'English')
+function Txt([string]$Ko, [string]$En) {
+  if ($script:UiLang -eq 'en') { return $En }
+  return $Ko
+}
+
+# 내부 값(상태·분류·항목 이름 등)을 화면용 글자로 바꿉니다. 영어일 때만 바뀝니다.
+$EnKeys = @{
+  '정상' = 'OK'; '확인 필요' = 'Check'; '문제' = 'Problem'; '정보' = 'Info'; '확인 불가' = 'N/A'
+  '좋아짐' = 'Better'; '나빠짐' = 'Worse'; '바뀜' = 'Changed'
+  '기본 정보' = 'Basic info'; '모니터' = 'Monitor'; '메모리(램)' = 'Memory (RAM)'; '그래픽카드' = 'Graphics card'
+  '저장장치(SSD/HDD)' = 'Storage (SSD/HDD)'; '전원·게임 설정' = 'Power & gaming'; '백그라운드 프로그램' = 'Background programs'
+  '네트워크' = 'Network'; '보안·BIOS' = 'Security & BIOS'; '안정성 기록' = 'Stability records'; '장치 상태' = 'Device status'
+  '램' = 'RAM'; '메인보드' = 'Motherboard'; '운영체제' = 'Operating system'; '기기 형태' = 'Device type'
+  '최고 성능' = 'Best performance'; '효율 우선' = 'Best power efficiency'; '균형' = 'Balanced'
+  '관리되는 PC' = 'Managed PC'; '실행 계정' = 'Running account'; 'BIOS 버전' = 'BIOS version'
+  '메인보드 PCIe 지원(추정)' = 'Motherboard PCIe support (estimated)'; '배터리 상태' = 'Battery health'
+  '모니터 케이블 연결 위치' = 'Monitor cable position'; '가상 메모리(페이지 파일)' = 'Virtual memory (page file)'
+  '램 정보' = 'RAM info'; '구성' = 'Configuration'; '용량' = 'Capacity'; '채널(싱글/듀얼)' = 'Channel (single/dual)'
+  '램 혼용' = 'Mixed RAM'; '램 속도(XMP/EXPO)' = 'RAM speed (XMP/EXPO)'; '램 속도' = 'RAM speed'
+  '그래픽 드라이버' = 'Graphics driver'; '스팀 게임 위치' = 'Steam game location'; '드라이브 최적화 예약' = 'Scheduled drive optimization'
+  '전원 관리 옵션' = 'Power plan'; '게임 모드' = 'Game Mode'; 'Xbox 백그라운드 녹화' = 'Xbox background recording'
+  '하드웨어 가속 GPU 예약(HAGS)' = 'Hardware-accelerated GPU scheduling (HAGS)'; '창 모드 게임 최적화' = 'Optimizations for windowed games'
+  '가변 주사율(VRR) 최적화' = 'Variable refresh rate (VRR) optimization'; '마우스 가속(포인터 정확도 향상)' = 'Mouse acceleration (Enhance pointer precision)'
+  '알려진 상주 프로그램' = 'Known background programs'; '지금 CPU 사용량' = 'CPU usage now'; '지금 램 사용량' = 'RAM usage now'
+  '시작 프로그램' = 'Startup programs'; '네트워크 어댑터' = 'Network adapter'; '부팅 방식' = 'Boot mode'
+  '보안 부팅(Secure Boot)' = 'Secure Boot'; '메모리 무결성(HVCI)' = 'Memory integrity (HVCI)'; '백신 프로그램' = 'Antivirus'
+  '블루스크린(최근 30일)' = 'Blue screens (last 30 days)'; '갑자기 꺼짐(최근 30일)' = 'Unexpected shutdowns (last 30 days)'
+  '하드웨어 오류 기록(WHEA)' = 'Hardware error records (WHEA)'; '그래픽 드라이버 멈춤(최근 30일)' = 'Graphics driver hangs (last 30 days)'
+  '부팅 시간' = 'Boot time'; '부팅을 늦춘 프로그램' = 'Programs that slowed boot'; '장치 관리자' = 'Device Manager'
+  '재시작 대기 중인 업데이트' = 'Updates waiting for restart'; '마지막 재시작' = 'Last restart'
+}
+$EnKeyRules = @(
+  @('^모니터 (\d+): (.+)$', 'Monitor $1: $2'),
+  @('^(.+)에 연결된 화면$', 'Display on $1'),
+  @('^SSD PCIe 연결: (.+)$', 'SSD PCIe link: $1'),
+  @('^PCIe 연결: (.+)$', 'PCIe link: $1'),
+  @('^여유 공간 (.+)$', 'Free space $1'),
+  @('^드라이버: (.+)$', 'Driver: $1'),
+  @('^유선 연결 속도: (.+)$', 'Wired link speed: $1'),
+  @('^와이파이: (.+)$', 'Wi-Fi: $1'),
+  @('^유선 랜: (.+)$', 'Ethernet: $1')
+)
+
+function Tk([string]$s) {
+  if ($script:UiLang -ne 'en' -or -not $s) { return $s }
+  if ($EnKeys.ContainsKey($s)) { return $EnKeys[$s] }
+  if ($s.EndsWith(' 전체')) { return ((Tk $s.Substring(0, $s.Length - 3)) + ' (all)') }
+  foreach ($r in $EnKeyRules) {
+    if ($s -match $r[0]) { return (($s -replace $r[0], $r[1]) -replace '모니터 (\d+)', 'Monitor $1') }
+  }
+  return $s
+}
 
 $S_OK   = '정상'
 $S_WARN = '확인 필요'
@@ -75,15 +181,16 @@ $DxPrefPath        = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
 $DxPrefName        = 'DirectXUserGlobalSettings'
 $PagingPath        = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
 
-# BIOS 주의사항 (보고서·고치기 창에 그대로 표시)
-$BiosCaution = @(
-  'BIOS는 PC에서 가장 민감한 부분입니다. 이 프로그램은 BIOS를 절대 직접 바꾸지 않고, 확인과 안내만 합니다.',
-  'BIOS 업데이트 중에 전원이 꺼지거나 다른 모델용 파일을 쓰면 PC가 아예 켜지지 않을 수 있습니다(수리 필요).',
-  '지금 문제없이 잘 쓰고 있다면 꼭 업데이트할 필요는 없습니다. 새 CPU 지원이나 보안·안정성 수정이 필요할 때만 하세요.',
-  '업데이트할 때는 메인보드·노트북의 정확한 모델명(Rev. 포함)을 확인하고, 제조사 공식 사이트에서만 받고, 설명서 순서대로 진행하고, 끝날 때까지 절대 끄지 마세요. 노트북은 충전기를 꽂은 상태에서 하세요.',
-  'BIOS 설정(XMP·D.O.C.P., 보안 부팅, Resizable BAR 등)을 바꿀 때도 모르는 항목은 건드리지 마세요. 이상해지면 BIOS의 "Load Optimized Defaults(기본값 불러오기)"로 되돌릴 수 있고, BIOS를 업데이트하면 설정이 초기화되어 XMP 등을 다시 켜야 할 수 있습니다.'
-)
-$BiosTail = ' (BIOS를 만지기 전에 보고서 아래쪽의 "BIOS 주의사항"을 먼저 읽어 주세요.)'
+# BIOS 주의사항 (보고서·고치기 창에 그대로 표시). 함수라서 부를 때의 언어를 따름
+function Get-BiosCaution { @(
+  (Txt 'BIOS는 PC에서 가장 민감한 부분입니다. 이 프로그램은 BIOS를 절대 직접 바꾸지 않고, 확인과 안내만 합니다.' 'BIOS is the most sensitive part of a PC. This program never changes the BIOS itself; it only checks and gives guidance.'),
+  (Txt 'BIOS 업데이트 중에 전원이 꺼지거나 다른 모델용 파일을 쓰면 PC가 아예 켜지지 않을 수 있습니다(수리 필요).' 'If the power goes off during a BIOS update, or you use a file made for another model, the PC may not start at all (repair needed).'),
+  (Txt '지금 문제없이 잘 쓰고 있다면 꼭 업데이트할 필요는 없습니다. 새 CPU 지원이나 보안·안정성 수정이 필요할 때만 하세요.' 'If everything works fine now, you do not have to update. Update only when you need new CPU support or security/stability fixes.'),
+  (Txt '업데이트할 때는 메인보드·노트북의 정확한 모델명(Rev. 포함)을 확인하고, 제조사 공식 사이트에서만 받고, 설명서 순서대로 진행하고, 끝날 때까지 절대 끄지 마세요. 노트북은 충전기를 꽂은 상태에서 하세요.' 'When updating, check the exact model name of the motherboard or laptop (including Rev.), download only from the maker''s official site, follow the manual step by step, and never turn the PC off until it finishes. Keep a laptop plugged in.'),
+  (Txt 'BIOS 설정(XMP·D.O.C.P., 보안 부팅, Resizable BAR 등)을 바꿀 때도 모르는 항목은 건드리지 마세요. 이상해지면 BIOS의 "Load Optimized Defaults(기본값 불러오기)"로 되돌릴 수 있고, BIOS를 업데이트하면 설정이 초기화되어 XMP 등을 다시 켜야 할 수 있습니다.' 'When changing BIOS settings (XMP/D.O.C.P., Secure Boot, Resizable BAR, etc.), do not touch items you do not understand. If something goes wrong, "Load Optimized Defaults" in the BIOS restores the defaults. A BIOS update also resets settings, so you may need to turn XMP etc. on again.')
+) }
+$BiosCaution = Get-BiosCaution
+$BiosTail = (Txt ' (BIOS를 만지기 전에 보고서 아래쪽의 "BIOS 주의사항"을 먼저 읽어 주세요.)' ' (Before touching the BIOS, please read "BIOS cautions" at the bottom of the report first.)')
 
 # 끄면 안 되는 시작 프로그램 (보안·드라이버·은행 보안·동기화) - 고치기 목록에 올리지 않음
 $StartupProtect = '(?i)SecurityHealth|Defender|Realtek|RtkAud|RTHDVCPL|Waves|MaxxAudio|Nahimic|Dolby|igfx|Intel|NVIDIA|NvBackend|AMD|Radeon|Synaptics|ETDCtrl|Elan|Touchpad|ctfmon|Bluetooth|AhnLab|V3|ALYac|ESTsoft|Avast|AVG|Kaspersky|Norton|McAfee|Bitdefender|ESET|Malwarebytes|nProtect|TouchEn|AnySign|Veraport|INISAFE|Delfino|IPinside|KeySharp|MagicLine|CrossEX|ASTx|Wizvera|OneDrive'
@@ -112,7 +219,7 @@ function Add-Raw {
   param([string]$Title, $Data)
   $RawLog.Add("### $Title")
   if ($null -eq $Data -or ($Data -is [string] -and -not $Data.Trim())) {
-    $RawLog.Add('(없음)')
+    $RawLog.Add((Txt '(없음)' '(none)'))
   } elseif ($Data -is [string]) {
     $RawLog.Add($Data.Trim())
   } else {
@@ -237,7 +344,7 @@ function Get-MakerShort([string]$m) {
   if ($m -match 'Gigabyte') { return 'GIGABYTE' }
   if ($m -match 'ASRock') { return 'ASRock' }
   if ($m -match 'Biostar') { return 'BIOSTAR' }
-  if ($m -match 'Samsung') { return '삼성' }
+  if ($m -match 'Samsung') { return (Txt '삼성' 'Samsung') }
   if ($m -match '^LG') { return 'LG' }
   if ($m -match 'Lenovo') { return 'Lenovo' }
   if ($m -match '\bHP\b|Hewlett') { return 'HP' }
@@ -313,9 +420,9 @@ function Get-AmdSoftwareVersion([string]$GpuName) {
 
 function Get-DriverLink([string]$Vendor) {
   switch ($Vendor) {
-    'NVIDIA' { return @{ Title = '그래픽 드라이버 확인 (NVIDIA)'; Url = 'https://www.nvidia.com/ko-kr/geforce/drivers/'; Note = 'NVIDIA 공식 드라이버 페이지를 엽니다. NVIDIA 앱이 설치되어 있으면 앱에서 업데이트해도 됩니다.' } }
-    'AMD'    { return @{ Title = '그래픽 드라이버 확인 (AMD)'; Url = 'https://www.amd.com/ko/support/download/drivers.html'; Note = 'AMD 공식 드라이버 페이지를 엽니다. AMD Software(아드레날린)가 설치되어 있으면 앱에서 업데이트해도 됩니다.' } }
-    'Intel'  { return @{ Title = '그래픽 드라이버 확인 (인텔)'; Url = 'https://www.intel.co.kr/content/www/kr/ko/support/detect.html'; Note = '인텔 드라이버 및 지원 도우미 페이지를 엽니다.' } }
+    'NVIDIA' { return @{ Title = (Txt '그래픽 드라이버 확인 (NVIDIA)' 'Check graphics driver (NVIDIA)'); Url = 'https://www.nvidia.com/ko-kr/geforce/drivers/'; Note = (Txt 'NVIDIA 공식 드라이버 페이지를 엽니다. NVIDIA 앱이 설치되어 있으면 앱에서 업데이트해도 됩니다.' 'Opens the official NVIDIA driver page. If the NVIDIA app is installed, you can also update from the app.') } }
+    'AMD'    { return @{ Title = (Txt '그래픽 드라이버 확인 (AMD)' 'Check graphics driver (AMD)'); Url = 'https://www.amd.com/ko/support/download/drivers.html'; Note = (Txt 'AMD 공식 드라이버 페이지를 엽니다. AMD Software(아드레날린)가 설치되어 있으면 앱에서 업데이트해도 됩니다.' 'Opens the official AMD driver page. If AMD Software (Adrenalin) is installed, you can also update from the app.') } }
+    'Intel'  { return @{ Title = (Txt '그래픽 드라이버 확인 (인텔)' 'Check graphics driver (Intel)'); Url = 'https://www.intel.co.kr/content/www/kr/ko/support/detect.html'; Note = (Txt '인텔 드라이버 및 지원 도우미 페이지를 엽니다.' 'Opens the Intel Driver & Support Assistant page.') } }
   }
   return $null
 }
@@ -323,13 +430,13 @@ function Get-DriverLink([string]$Vendor) {
 function Get-DriverHowText([string]$Vendor) {
   $t = ''
   switch ($Vendor) {
-    'NVIDIA' { $t = 'NVIDIA 앱(또는 GeForce Experience)에서 업데이트하거나, 고치기 창의 [그래픽 드라이버 확인] 버튼으로 NVIDIA 공식 페이지를 여세요.' }
-    'AMD'    { $t = 'AMD Software(아드레날린)에서 업데이트하거나, 고치기 창의 [그래픽 드라이버 확인] 버튼으로 AMD 공식 페이지를 여세요.' }
-    'Intel'  { $t = '인텔 드라이버 및 지원 도우미로 업데이트하거나, 고치기 창의 [그래픽 드라이버 확인] 버튼으로 인텔 공식 페이지를 여세요.' }
-    default  { $t = '그래픽카드 제조사 공식 홈페이지에서 최신 드라이버를 확인하세요.' }
+    'NVIDIA' { $t = (Txt 'NVIDIA 앱(또는 GeForce Experience)에서 업데이트하거나, 고치기 창의 [그래픽 드라이버 확인] 버튼으로 NVIDIA 공식 페이지를 여세요.' 'Update in the NVIDIA app (or GeForce Experience), or open the official NVIDIA page with the [Check graphics driver] button in the fix window.') }
+    'AMD'    { $t = (Txt 'AMD Software(아드레날린)에서 업데이트하거나, 고치기 창의 [그래픽 드라이버 확인] 버튼으로 AMD 공식 페이지를 여세요.' 'Update in AMD Software (Adrenalin), or open the official AMD page with the [Check graphics driver] button in the fix window.') }
+    'Intel'  { $t = (Txt '인텔 드라이버 및 지원 도우미로 업데이트하거나, 고치기 창의 [그래픽 드라이버 확인] 버튼으로 인텔 공식 페이지를 여세요.' 'Update with Intel Driver & Support Assistant, or open the official Intel page with the [Check graphics driver] button in the fix window.') }
+    default  { $t = (Txt '그래픽카드 제조사 공식 홈페이지에서 최신 드라이버를 확인하세요.' 'Check for the latest driver on the graphics card maker''s official website.') }
   }
-  if ($IsLaptop) { $t += ' 노트북은 제조사(삼성·LG·레노버 등)가 주는 드라이버를 쓰는 게 더 안전한 경우가 있습니다.' }
-  $t += ' 이 프로그램은 드라이버를 직접 설치하지 않습니다.'
+  if ($IsLaptop) { $t += (Txt ' 노트북은 제조사(삼성·LG·레노버 등)가 주는 드라이버를 쓰는 게 더 안전한 경우가 있습니다.' ' On laptops, the driver provided by the laptop maker (Samsung, LG, Lenovo, etc.) is sometimes the safer choice.') }
+  $t += (Txt ' 이 프로그램은 드라이버를 직접 설치하지 않습니다.' ' This program does not install drivers itself.')
   return $t
 }
 
@@ -409,23 +516,23 @@ function Get-RamRatedSpeed([string]$PartNumber) {
 function Get-MemProfileInfo([string]$Type) {
   $amd = ($CpuName -match 'AMD|Ryzen')
   $mk  = [string]$BoardMaker
-  $tail = ' 켠 뒤 부팅이 안 되면 보통 몇 번 재시작하면서 원래 설정으로 돌아오고, 그래도 안 되면 CMOS 초기화로 되돌릴 수 있습니다.' + $BiosTail
+  $tail = (Txt ' 켠 뒤 부팅이 안 되면 보통 몇 번 재시작하면서 원래 설정으로 돌아오고, 그래도 안 되면 CMOS 초기화로 되돌릴 수 있습니다.' ' If the PC does not boot after turning it on, it usually returns to the original settings after a few restarts; if not, a CMOS reset restores them.') + $BiosTail
   if (-not $amd) {
-    return @{ Name = 'XMP'; How = ('PC를 켤 때 Del(또는 F2) 키를 눌러 BIOS에 들어가 XMP 프로필을 켜고 저장하세요.' + $tail) }
+    return @{ Name = 'XMP'; How = ((Txt 'PC를 켤 때 Del(또는 F2) 키를 눌러 BIOS에 들어가 XMP 프로필을 켜고 저장하세요.' 'When the PC starts, press Del (or F2) to enter the BIOS, turn on the XMP profile and save.') + $tail) }
   }
   if ($Type -eq 'DDR5') {
-    return @{ Name = 'EXPO'; How = ('PC를 켤 때 Del(또는 F2) 키를 눌러 BIOS에 들어가 EXPO(또는 XMP) 프로필을 켜고 저장하세요.' + $tail) }
+    return @{ Name = 'EXPO'; How = ((Txt 'PC를 켤 때 Del(또는 F2) 키를 눌러 BIOS에 들어가 EXPO(또는 XMP) 프로필을 켜고 저장하세요.' 'When the PC starts, press Del (or F2) to enter the BIOS, turn on the EXPO (or XMP) profile and save.') + $tail) }
   }
   if ($mk -match 'ASUS') {
-    return @{ Name = 'D.O.C.P.'; How = ('PC를 켤 때 Del 키를 눌러 BIOS에 들어가, 첫 화면(EZ Mode)의 D.O.C.P. 항목을 켜거나 F7(Advanced Mode) → Ai Tweaker → Ai Overclock Tuner를 D.O.C.P.로 바꾼 뒤 F10으로 저장하세요. (ASUS의 AMD용 보드는 XMP를 D.O.C.P.라고 부릅니다.)' + $tail) }
+    return @{ Name = 'D.O.C.P.'; How = ((Txt 'PC를 켤 때 Del 키를 눌러 BIOS에 들어가, 첫 화면(EZ Mode)의 D.O.C.P. 항목을 켜거나 F7(Advanced Mode) → Ai Tweaker → Ai Overclock Tuner를 D.O.C.P.로 바꾼 뒤 F10으로 저장하세요. (ASUS의 AMD용 보드는 XMP를 D.O.C.P.라고 부릅니다.)' 'When the PC starts, press Del to enter the BIOS, then turn on D.O.C.P. on the first screen (EZ Mode), or press F7 (Advanced Mode) → Ai Tweaker → set Ai Overclock Tuner to D.O.C.P., and save with F10. (ASUS boards for AMD call XMP "D.O.C.P.")') + $tail) }
   }
   if ($mk -match 'Micro-Star|MSI') {
-    return @{ Name = 'A-XMP'; How = ('PC를 켤 때 Del 키를 눌러 BIOS에 들어가, 화면 위쪽의 A-XMP를 켜고 F10으로 저장하세요.' + $tail) }
+    return @{ Name = 'A-XMP'; How = ((Txt 'PC를 켤 때 Del 키를 눌러 BIOS에 들어가, 화면 위쪽의 A-XMP를 켜고 F10으로 저장하세요.' 'When the PC starts, press Del to enter the BIOS, turn on A-XMP at the top of the screen and save with F10.') + $tail) }
   }
   if ($mk -match 'Gigabyte') {
-    return @{ Name = 'XMP'; How = ('PC를 켤 때 Del 키를 눌러 BIOS에 들어가, Tweaker(또는 M.I.T.) 메뉴의 Extreme Memory Profile(X.M.P.)을 Profile1로 바꾸고 F10으로 저장하세요.' + $tail) }
+    return @{ Name = 'XMP'; How = ((Txt 'PC를 켤 때 Del 키를 눌러 BIOS에 들어가, Tweaker(또는 M.I.T.) 메뉴의 Extreme Memory Profile(X.M.P.)을 Profile1로 바꾸고 F10으로 저장하세요.' 'When the PC starts, press Del to enter the BIOS, set Extreme Memory Profile (X.M.P.) in the Tweaker (or M.I.T.) menu to Profile1 and save with F10.') + $tail) }
   }
-  return @{ Name = 'XMP(D.O.C.P.)'; How = ('PC를 켤 때 Del(또는 F2) 키를 눌러 BIOS에 들어가 XMP 프로필(메인보드에 따라 D.O.C.P. 또는 A-XMP라고 표시)을 켜고 저장하세요.' + $tail) }
+  return @{ Name = 'XMP(D.O.C.P.)'; How = ((Txt 'PC를 켤 때 Del(또는 F2) 키를 눌러 BIOS에 들어가 XMP 프로필(메인보드에 따라 D.O.C.P. 또는 A-XMP라고 표시)을 켜고 저장하세요.' 'When the PC starts, press Del (or F2) to enter the BIOS, turn on the XMP profile (shown as D.O.C.P. or A-XMP depending on the motherboard) and save.') + $tail) }
 }
 
 # ------------------------------------------------------------
@@ -620,7 +727,7 @@ function Convert-Health($v) {
 }
 
 function Convert-HealthKo([string]$h) {
-  switch ($h) { 'Healthy' { return '좋음' } 'Warning' { return '주의' } 'Unhealthy' { return '나쁨' } default { return '알 수 없음' } }
+  switch ($h) { 'Healthy' { return (Txt '좋음' 'Good') } 'Warning' { return (Txt '주의' 'Caution') } 'Unhealthy' { return (Txt '나쁨' 'Bad') } default { return (Txt '알 수 없음' 'Unknown') } }
 }
 
 function Get-ConnName([int64]$v) {
@@ -628,13 +735,13 @@ function Get-ConnName([int64]$v) {
     0  { return 'VGA' }
     4  { return 'DVI' }
     5  { return 'HDMI' }
-    6  { return 'LVDS(내장)' }
+    6  { return (Txt 'LVDS(내장)' 'LVDS (built-in)') }
     10 { return 'DisplayPort' }
-    11 { return 'DisplayPort(내장)' }
-    15 { return 'Miracast(무선)' }
-    16 { return '간접 연결' }
-    2147483648 { return '노트북 내장 화면' }
-    default { return ('기타({0})' -f $v) }
+    11 { return (Txt 'DisplayPort(내장)' 'DisplayPort (built-in)') }
+    15 { return (Txt 'Miracast(무선)' 'Miracast (wireless)') }
+    16 { return (Txt '간접 연결' 'Indirect') }
+    2147483648 { return (Txt '노트북 내장 화면' 'Laptop built-in screen') }
+    default { return ((Txt '기타({0})' 'Other ({0})') -f $v) }
   }
 }
 
@@ -978,16 +1085,16 @@ function Invoke-BasicCheck {
   $biosDate = ''
   try { $biosDate = ([datetime]$bios.ReleaseDate).ToString('yyyy-MM-dd') } catch { }
 
-  $Sys['운영체제'] = ("{0} (빌드 {1})" -f $os.Caption, $os.BuildNumber)
-  $Sys['CPU']      = ("{0} ({1}코어 {2}스레드)" -f $script:CpuName, $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors)
+  $Sys['운영체제'] = ((Txt "{0} (빌드 {1})" "{0} (build {1})") -f $os.Caption, $os.BuildNumber)
+  $Sys['CPU']      = ((Txt "{0} ({1}코어 {2}스레드)" "{0} ({1} cores, {2} threads)") -f $script:CpuName, $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors)
   $Sys['메인보드'] = (("{0} {1}" -f $bb.Manufacturer, $bb.Product).Trim())
   $Sys['BIOS']     = (("{0} {1}" -f $bios.SMBIOSBIOSVersion, $biosDate).Trim())
 
   if ($script:IsLaptop) {
-    $form = '노트북'
-    if ($script:OnAC) { $form += ' (전원 어댑터 연결 중)' } else { $form += ' (배터리 사용 중)' }
+    $form = (Txt '노트북' 'Laptop')
+    if ($script:OnAC) { $form += (Txt ' (전원 어댑터 연결 중)' ' (on AC power)') } else { $form += (Txt ' (배터리 사용 중)' ' (on battery)') }
   } else {
-    $form = '데스크톱'
+    $form = (Txt '데스크톱' 'Desktop')
   }
   $Sys['기기 형태'] = $form
 
@@ -995,11 +1102,11 @@ function Invoke-BasicCheck {
   Add-Result $cat '운영체제' $S_INFO $Sys['운영체제'] ''
 
   if ($script:IsManagedPc) {
-    Add-Result $cat '관리되는 PC' $S_INFO '회사·학교 도메인에 가입된 PC입니다.' '회사·학교 관리자가 설정을 정해 두었을 수 있어서 고치기 기능은 쓰지 않습니다. 바꿔야 할 항목이 있으면 PC 관리자에게 문의하세요.'
+    Add-Result $cat '관리되는 PC' $S_INFO (Txt '회사·학교 도메인에 가입된 PC입니다.' 'This PC is joined to a company or school domain.') (Txt '회사·학교 관리자가 설정을 정해 두었을 수 있어서 고치기 기능은 쓰지 않습니다. 바꿔야 할 항목이 있으면 PC 관리자에게 문의하세요.' 'A company or school administrator may have set the settings, so the fix features are not used. Ask your PC administrator if something needs to be changed.')
   }
   $script:HkcuOk = Test-HkcuIsDesktopUser
   if (-not $script:HkcuOk) {
-    Add-Result $cat '실행 계정' $S_INFO '로그인한 계정과 다른 관리자 계정으로 실행되었습니다.' '게임 모드·시작 프로그램 같은 "사용자별" 설정은 그 관리자 계정 기준으로 읽었을 수 있어 정확하지 않을 수 있고, 고치기 창에서도 바꾸지 않습니다. 정확히 보려면 관리자 계정으로 로그인해서 실행하세요.'
+    Add-Result $cat '실행 계정' $S_INFO (Txt '로그인한 계정과 다른 관리자 계정으로 실행되었습니다.' 'It was run with an administrator account different from the signed-in account.') (Txt '게임 모드·시작 프로그램 같은 "사용자별" 설정은 그 관리자 계정 기준으로 읽었을 수 있어 정확하지 않을 수 있고, 고치기 창에서도 바꾸지 않습니다. 정확히 보려면 관리자 계정으로 로그인해서 실행하세요.' 'Per-user settings such as Game Mode and startup programs may have been read for that administrator account and may be inaccurate; they are also not changed in the fix window. For accurate results, sign in with the administrator account and run it.')
   }
 
   # --- BIOS: 버전 확인 + 제조사 공식 지원 페이지 찾기 (BIOS는 절대 직접 바꾸지 않음) ---
@@ -1010,19 +1117,19 @@ function Invoke-BasicCheck {
     $dom = Get-SupportDomain $tgt.Maker
     if ($dom) { $q += ' site:' + $dom }
     $url = 'https://www.google.com/search?q=' + [uri]::EscapeDataString($q)
-    $bt = ("BIOS 확인 ({0} {1})" -f (Get-MakerShort $tgt.Maker), $tgt.Model)
-    Add-Link 'bios' $bt $url '제조사 공식 사이트에서 이 모델의 지원(BIOS) 페이지를 찾는 검색을 엽니다.' ($BiosCaution -join "`r`n`r`n")
+    $bt = ((Txt "BIOS 확인 ({0} {1})" "Check BIOS ({0} {1})") -f (Get-MakerShort $tgt.Maker), $tgt.Model)
+    Add-Link 'bios' $bt $url (Txt '제조사 공식 사이트에서 이 모델의 지원(BIOS) 페이지를 찾는 검색을 엽니다.' 'Opens a search for this model''s support (BIOS) page on the maker''s official site.') ($BiosCaution -join "`r`n`r`n")
   }
   if ($biosDate) {
     $adv = ''
     try {
       if (((Get-Date) - [datetime]$bios.ReleaseDate).TotalDays -gt 730) {
         if ($script:IsLaptop) {
-          $adv = '이 BIOS는 나온 지 2년이 넘었습니다. 노트북은 제조사 업데이트 프로그램(Samsung Update, LG Update, Lenovo Vantage, MyASUS, HP Support Assistant 등)이나 제조사 홈페이지에서 새 버전이 있는지 확인할 수 있습니다.'
+          $adv = (Txt '이 BIOS는 나온 지 2년이 넘었습니다. 노트북은 제조사 업데이트 프로그램(Samsung Update, LG Update, Lenovo Vantage, MyASUS, HP Support Assistant 등)이나 제조사 홈페이지에서 새 버전이 있는지 확인할 수 있습니다.' 'This BIOS is more than 2 years old. For laptops, you can check for a new version with the maker''s update tool (Samsung Update, LG Update, Lenovo Vantage, MyASUS, HP Support Assistant, etc.) or on the maker''s website.')
         } else {
-          $adv = '이 BIOS는 나온 지 2년이 넘었습니다. 오래된 메인보드는 이미 마지막 버전이라 더 새 BIOS가 없는 경우가 많으니, 메인보드 제조사 지원 페이지에서 더 새 버전이 있는지만 확인해 보세요.'
+          $adv = (Txt '이 BIOS는 나온 지 2년이 넘었습니다. 오래된 메인보드는 이미 마지막 버전이라 더 새 BIOS가 없는 경우가 많으니, 메인보드 제조사 지원 페이지에서 더 새 버전이 있는지만 확인해 보세요.' 'This BIOS is more than 2 years old. Older motherboards often already have their last version, so just check the motherboard maker''s support page for a newer one.')
         }
-        $adv += ' 새 버전이 있어도 지금 문제가 없다면 꼭 해야 하는 것은 아닙니다. 이 프로그램은 BIOS를 직접 바꾸지 않으며, 고치기 창의 [BIOS 확인] 버튼으로 제조사 페이지를 찾을 수 있습니다. 업데이트 전에 보고서 아래쪽의 "BIOS 주의사항"을 꼭 읽어 주세요.'
+        $adv += (Txt ' 새 버전이 있어도 지금 문제가 없다면 꼭 해야 하는 것은 아닙니다. 이 프로그램은 BIOS를 직접 바꾸지 않으며, 고치기 창의 [BIOS 확인] 버튼으로 제조사 페이지를 찾을 수 있습니다. 업데이트 전에 보고서 아래쪽의 "BIOS 주의사항"을 꼭 읽어 주세요.' ' Even if a new version exists, you do not have to update if everything works now. This program does not change the BIOS; you can find the maker''s page with the [Check BIOS] button in the fix window. Before updating, be sure to read "BIOS cautions" at the bottom of the report.')
       }
     } catch { }
     Add-Result $cat 'BIOS 버전' $S_INFO ("{0} ({1})" -f $bios.SMBIOSBIOSVersion, $biosDate) $adv
@@ -1033,11 +1140,11 @@ function Invoke-BasicCheck {
   $pf = $script:Platform
   if ($null -ne $pf.CpuGen -or $null -ne $pf.ChipGen) {
     $parts = @()
-    if ($pf.Chipset) { $parts += ("{0} 칩셋" -f $pf.Chipset) }
-    if ($null -ne $pf.CpuGen) { $parts += ("그래픽카드 슬롯·CPU 쪽 M.2: PCIe {0}.0까지" -f $pf.CpuGen) }
-    if ($null -ne $pf.ChipGen) { $parts += ("칩셋 쪽 슬롯(보통 아래쪽 슬롯·두 번째 M.2): PCIe {0}.0까지" -f $pf.ChipGen) }
-    if ($null -ne $pf.CpuLimit -and ($null -eq $pf.BoardCpuGen -or $pf.CpuLimit -lt $pf.BoardCpuGen)) { $parts += ("이 CPU는 PCIe {0}.0까지 지원" -f $pf.CpuLimit) }
-    Add-Result $cat '메인보드 PCIe 지원(추정)' $S_INFO ($parts -join ', ') '그래픽카드나 SSD가 더 높은 PCIe 세대를 지원해도 여기까지만 동작합니다. 고장이 아니라 메인보드·CPU의 한계입니다.'
+    if ($pf.Chipset) { $parts += ((Txt "{0} 칩셋" "{0} chipset") -f $pf.Chipset) }
+    if ($null -ne $pf.CpuGen) { $parts += ((Txt "그래픽카드 슬롯·CPU 쪽 M.2: PCIe {0}.0까지" "Graphics card slot / CPU-side M.2: up to PCIe {0}.0") -f $pf.CpuGen) }
+    if ($null -ne $pf.ChipGen) { $parts += ((Txt "칩셋 쪽 슬롯(보통 아래쪽 슬롯·두 번째 M.2): PCIe {0}.0까지" "Chipset-side slots (usually lower slots / second M.2): up to PCIe {0}.0") -f $pf.ChipGen) }
+    if ($null -ne $pf.CpuLimit -and ($null -eq $pf.BoardCpuGen -or $pf.CpuLimit -lt $pf.BoardCpuGen)) { $parts += ((Txt "이 CPU는 PCIe {0}.0까지 지원" "This CPU supports up to PCIe {0}.0") -f $pf.CpuLimit) }
+    Add-Result $cat '메인보드 PCIe 지원(추정)' $S_INFO ($parts -join ', ') (Txt '그래픽카드나 SSD가 더 높은 PCIe 세대를 지원해도 여기까지만 동작합니다. 고장이 아니라 메인보드·CPU의 한계입니다.' 'Even if the graphics card or SSD supports a newer PCIe generation, it runs only up to this. It is not a fault but a limit of the motherboard/CPU.')
   }
 
   # --- 노트북 배터리 상태 ---
@@ -1049,17 +1156,17 @@ function Invoke-BasicCheck {
       try { $cy = @(Get-CimInstance -Namespace 'root\wmi' -ClassName BatteryCycleCount -ErrorAction Stop)[0].CycleCount } catch { }
       $design = [double]$st.DesignedCapacity
       $full   = [double]$fc.FullChargedCapacity
-      Add-Raw '배터리' ("Design={0} Full={1} Cycle={2}" -f $design, $full, $cy)
+      Add-Raw (Txt '배터리' 'Battery') ("Design={0} Full={1} Cycle={2}" -f $design, $full, $cy)
       if ($design -gt 0 -and $full -gt 0) {
         $pct = [math]::Round(100.0 * $full / $design)
-        $found = ("새것 대비 {0}% (설계 {1}mWh, 지금 완충 시 {2}mWh)" -f $pct, $design, $full)
-        if ($cy) { $found += (", 충전 횟수 {0}회" -f $cy) }
-        $badv = '배터리는 쓰면서 조금씩 닳는 소모품입니다. 사용 시간이 너무 짧아 불편하면 제조사 서비스센터에서 배터리 교체를 문의하세요.'
+        $found = ((Txt "새것 대비 {0}% (설계 {1}mWh, 지금 완충 시 {2}mWh)" "{0}% of new (design {1} mWh, full charge now {2} mWh)") -f $pct, $design, $full)
+        if ($cy) { $found += ((Txt ", 충전 횟수 {0}회" ", {0} charge cycles") -f $cy) }
+        $badv = (Txt '배터리는 쓰면서 조금씩 닳는 소모품입니다. 사용 시간이 너무 짧아 불편하면 제조사 서비스센터에서 배터리 교체를 문의하세요.' 'A battery is a consumable that wears down with use. If the battery life is too short, ask the maker''s service center about a replacement.')
         if ($pct -lt 40) { Add-Result $cat '배터리 상태' $S_BAD $found $badv }
         elseif ($pct -lt 60) { Add-Result $cat '배터리 상태' $S_WARN $found $badv }
         else { Add-Result $cat '배터리 상태' $S_OK $found '' }
       }
-    } catch { Add-Raw '배터리 읽기 오류' $_.Exception.Message }
+    } catch { Add-Raw (Txt '배터리 읽기 오류' 'Battery read error') $_.Exception.Message }
   }
 
   Add-Raw '기본 정보' ("CPU={0} | Board={1} {2} | BIOS={3} {4} | Chassis={5} | PCSystemType={6} | Battery={7} | Chipset={8} CpuGen={9} ChipGen={10} CpuLimit={11}" -f `
@@ -1081,7 +1188,7 @@ function Invoke-DisplayCheck {
   try {
     $displays = Get-DisplayList
   } catch {
-    Add-Raw '모니터 API 오류' $_.Exception.Message
+    Add-Raw (Txt '모니터 API 오류' 'Monitor API error') $_.Exception.Message
   }
 
   $vcNames = @()
@@ -1090,7 +1197,7 @@ function Invoke-DisplayCheck {
   if (-not $displays -or $displays.Count -eq 0) {
     foreach ($vc in @(Get-CimInstance Win32_VideoController)) {
       if ($vc.CurrentRefreshRate) {
-        Add-Result $cat ("{0}에 연결된 화면" -f $vc.Name) $S_INFO ("현재 {0}Hz (최대값은 확인하지 못했습니다)" -f $vc.CurrentRefreshRate) ''
+        Add-Result $cat ("{0}에 연결된 화면" -f $vc.Name) $S_INFO ((Txt "현재 {0}Hz (최대값은 확인하지 못했습니다)" "now {0}Hz (could not read the maximum)") -f $vc.CurrentRefreshRate) ''
       }
     }
     return
@@ -1115,17 +1222,17 @@ function Invoke-DisplayCheck {
     if ($nk) { $nat = $wmi.Native[$nk] }
 
     $label = ("모니터 {0}: {1}" -f $idx, $mName)
-    $found = ("{0}x{1}, 현재 {2}Hz / 이 해상도 최대 {3}Hz" -f $d.Width, $d.Height, $d.CurrentHz, $d.MaxHzAtCurrentRes)
+    $found = ((Txt "{0}x{1}, 현재 {2}Hz / 이 해상도 최대 {3}Hz" "{0}x{1}, now {2}Hz / max at this resolution {3}Hz") -f $d.Width, $d.Height, $d.CurrentHz, $d.MaxHzAtCurrentRes)
     $bpc = 0
     try { $bpc = [int]$d.BitsPerColor } catch { }
-    if ($bpc -gt 0) { $found += (", 색 깊이 {0}비트" -f $bpc) }
-    if ($conn) { $found += ", 연결: $conn" }
-    $found += (", 그래픽: {0}" -f $d.AdapterName)
+    if ($bpc -gt 0) { $found += ((Txt ", 색 깊이 {0}비트" ", color depth {0}-bit") -f $bpc) }
+    if ($conn) { $found += (Txt ", 연결: $conn" ", connection: $conn") }
+    $found += ((Txt ", 그래픽: {0}" ", graphics: {0}") -f $d.AdapterName)
 
     $rawLines += ("{0} | {1} | {2}x{3} cur={4} maxAtRes={5} maxAny={6} rates=[{7}] conn={8} native={9} bpc={10} id={11}" -f `
         $d.DeviceName, $mName, $d.Width, $d.Height, $d.CurrentHz, $d.MaxHzAtCurrentRes, $d.MaxHzAny, $d.AllRatesAtCurrentRes, $conn, ($nat -join 'x'), $bpc, $d.MonitorId)
 
-    if (Test-IsIntegratedGpuName ([string]$d.AdapterName)) { $onIgpu += $label }
+    if (Test-IsIntegratedGpuName ([string]$d.AdapterName)) { $onIgpu += (Tk $label) }
     if ($d.MaxHzAtCurrentRes -gt $script:MaxMonitorHz) { $script:MaxMonitorHz = [int]$d.MaxHzAtCurrentRes }
 
     # 해상도가 모니터 기본(권장) 해상도보다 낮은지
@@ -1136,8 +1243,8 @@ function Invoke-DisplayCheck {
       $natLong  = [math]::Max($nat[0], $nat[1]);    $natShort = [math]::Min($nat[0], $nat[1])
       if ($curLong -lt $natLong -or $curShort -lt $natShort) {
         $lowRes = $true
-        $found += (" (모니터 기본 해상도 {0}x{1}보다 낮음)" -f $nat[0], $nat[1])
-        $resAdv = ("해상도가 모니터 기본값보다 낮으면 글자와 화면이 흐릿해집니다. [설정 → 시스템 → 디스플레이 → 디스플레이 해상도]에서 '(권장)'이 붙은 {0}x{1}로 바꾸세요. 일부러 낮춘 것이라면 무시하세요." -f $nat[0], $nat[1])
+        $found += ((Txt " (모니터 기본 해상도 {0}x{1}보다 낮음)" " (lower than the monitor's native resolution {0}x{1})") -f $nat[0], $nat[1])
+        $resAdv = ((Txt "해상도가 모니터 기본값보다 낮으면 글자와 화면이 흐릿해집니다. [설정 → 시스템 → 디스플레이 → 디스플레이 해상도]에서 '(권장)'이 붙은 {0}x{1}로 바꾸세요. 일부러 낮춘 것이라면 무시하세요." "When the resolution is lower than the monitor's native one, text and images look blurry. In [Settings → System → Display → Display resolution], choose {0}x{1} marked '(Recommended)'. Ignore this if you lowered it on purpose.") -f $nat[0], $nat[1])
       }
     }
 
@@ -1147,33 +1254,33 @@ function Invoke-DisplayCheck {
       # 이미 고주사율(120Hz 이상)이면 일부러 낮췄을 수 있음: 최대 주사율에서는 대역폭이 모자라
       # 색 깊이가 10비트 → 8비트로 내려가는 모니터·케이블이 있음 (실제 사례: 3440x1440 165Hz는 8비트, 144Hz는 10비트)
       $highHz = ($d.CurrentHz -ge 120)
-      $depthNote = '모니터·케이블에 따라 주사율을 최대로 올리면 색 깊이가 10비트에서 8비트로 내려갈 수 있습니다.'
-      if ($bpc -ge 10) { $depthNote = ("지금 색 깊이가 {0}비트입니다. 모니터·케이블에 따라 주사율을 최대로 올리면 8비트로 내려갈 수 있습니다." -f $bpc) }
-      $adv = ("설정 → 시스템 → 디스플레이 → 고급 디스플레이에서 '새로 고침 빈도'를 {0}Hz로 바꾸세요. 점검 뒤에 뜨는 고치기 창에서 바로 바꿀 수도 있습니다." -f $d.MaxHzAtCurrentRes)
+      $depthNote = (Txt '모니터·케이블에 따라 주사율을 최대로 올리면 색 깊이가 10비트에서 8비트로 내려갈 수 있습니다.' 'Depending on the monitor and cable, raising the refresh rate to the maximum can lower the color depth from 10-bit to 8-bit.')
+      if ($bpc -ge 10) { $depthNote = ((Txt "지금 색 깊이가 {0}비트입니다. 모니터·케이블에 따라 주사율을 최대로 올리면 8비트로 내려갈 수 있습니다." "The color depth is now {0}-bit. Depending on the monitor and cable, raising the refresh rate to the maximum can lower it to 8-bit.") -f $bpc) }
+      $adv = ((Txt "설정 → 시스템 → 디스플레이 → 고급 디스플레이에서 '새로 고침 빈도'를 {0}Hz로 바꾸세요. 점검 뒤에 뜨는 고치기 창에서 바로 바꿀 수도 있습니다." "In Settings → System → Display → Advanced display, change 'Choose a refresh rate' to {0}Hz. You can also change it right away in the fix window that opens after the check.") -f $d.MaxHzAtCurrentRes)
       if ($highHz) {
-        $adv = ("이미 높은 주사율이라 게임에 큰 문제는 없습니다. {0} 색을 중요하게 여겨 일부러 낮춘 것이라면 그대로 두세요. 더 부드러운 화면을 원하면 고치기 창에서 {1}Hz로 바꿀 수 있습니다." -f $depthNote, $d.MaxHzAtCurrentRes)
+        $adv = ((Txt "이미 높은 주사율이라 게임에 큰 문제는 없습니다. {0} 색을 중요하게 여겨 일부러 낮춘 것이라면 그대로 두세요. 더 부드러운 화면을 원하면 고치기 창에서 {1}Hz로 바꿀 수 있습니다." "The refresh rate is already high, so this is not a big problem for games. {0} If you lowered it on purpose for better color, leave it as it is. For smoother motion, you can change it to {1}Hz in the fix window.") -f $depthNote, $d.MaxHzAtCurrentRes)
       }
       if ($resAdv) { $adv += ' ' + $resAdv }
-      $hzNote = '모니터를 지금 해상도에서 쓸 수 있는 최대 주사율로 바꿉니다. ' + $depthNote + ' 바꾼 뒤 15초 안에 [유지]를 누르지 않으면 원래대로 돌아가므로, 화면이 안 나와도 그냥 기다리면 됩니다.'
-      if ($IsLaptop) { $hzNote += ' 노트북은 높은 주사율에서 배터리 사용 시간이 줄 수 있습니다.' }
+      $hzNote = (Txt '모니터를 지금 해상도에서 쓸 수 있는 최대 주사율로 바꿉니다. ' 'Changes the monitor to the highest refresh rate available at the current resolution. ') + $depthNote + (Txt ' 바꾼 뒤 15초 안에 [유지]를 누르지 않으면 원래대로 돌아가므로, 화면이 안 나와도 그냥 기다리면 됩니다.' ' If you do not press [Keep] within 15 seconds after the change, it goes back, so just wait if the screen goes blank.')
+      if ($IsLaptop) { $hzNote += (Txt ' 노트북은 높은 주사율에서 배터리 사용 시간이 줄 수 있습니다.' ' On laptops, a high refresh rate can shorten battery life.') }
       # 고주사율에서 더 올리는 것은 자동 최적화에 넣지 않음(색 깊이가 줄 수 있어 사용자가 직접 골라야 함)
-      Add-Fix -Id ('display-hz:' + $d.DeviceName) -Category $cat -Title ($label + ' 주사율') -From ("{0}Hz" -f $d.CurrentHz) -To ("{0}Hz" -f $d.MaxHzAtCurrentRes) -Kind 'Display' -Params @{ Device = [string]$d.DeviceName; HzOnly = $true; Width = [int]$d.Width; Height = [int]$d.Height; Hz = [int]$d.MaxHzAtCurrentRes } -Note $hzNote -Safe:((-not $IsLaptop) -and (-not $highHz))
+      Add-Fix -Id ('display-hz:' + $d.DeviceName) -Category $cat -Title ((Tk $label) + (Txt ' 주사율' ' refresh rate')) -From ("{0}Hz" -f $d.CurrentHz) -To ("{0}Hz" -f $d.MaxHzAtCurrentRes) -Kind 'Display' -Params @{ Device = [string]$d.DeviceName; HzOnly = $true; Width = [int]$d.Width; Height = [int]$d.Height; Hz = [int]$d.MaxHzAtCurrentRes } -Note $hzNote -Safe:((-not $IsLaptop) -and (-not $highHz))
       if ($highHz) {
         Add-Result $cat $label $S_INFO $found $adv
       } elseif ($IsLaptop) {
-        $adv += ' 노트북은 배터리 사용 중이거나 "동적 새로 고침 빈도"가 켜져 있으면 일부러 낮게 표시될 수 있습니다.'
+        $adv += (Txt ' 노트북은 배터리 사용 중이거나 "동적 새로 고침 빈도"가 켜져 있으면 일부러 낮게 표시될 수 있습니다.' ' Laptops may show a lower rate on purpose when on battery or when "Dynamic refresh rate" is on.')
         Add-Result $cat $label $S_WARN $found $adv
       } else {
-        Add-Result $cat $label $S_BAD ("모니터 성능을 다 못 쓰고 있습니다. " + $found) $adv
+        Add-Result $cat $label $S_BAD ((Txt "모니터 성능을 다 못 쓰고 있습니다. " "The monitor is not used to its full capability. ") + $found) $adv
       }
     } elseif ($lowRes) {
       Add-Result $cat $label $S_WARN $found $resAdv
     } elseif ($d.MaxHzAtCurrentRes -gt 61) {
-      Add-Result $cat $label $S_OK ("최대 주사율로 설정됨. " + $found) ''
+      Add-Result $cat $label $S_OK ((Txt "최대 주사율로 설정됨. " "Set to the maximum refresh rate. ") + $found) ''
     } else {
-      $adv = '사무용 60Hz 모니터라면 정상입니다. 144Hz 이상 게이밍 모니터인데 60Hz까지만 보인다면 케이블(HDMI 버전)과 포트를 확인하고, 가능하면 DisplayPort 케이블로 연결해 보세요.'
+      $adv = (Txt '사무용 60Hz 모니터라면 정상입니다. 144Hz 이상 게이밍 모니터인데 60Hz까지만 보인다면 케이블(HDMI 버전)과 포트를 확인하고, 가능하면 DisplayPort 케이블로 연결해 보세요.' 'This is normal for a 60Hz office monitor. If it is a 144Hz+ gaming monitor but only 60Hz is available, check the cable (HDMI version) and port, and try a DisplayPort cable if possible.')
       if ($d.MaxHzAny -gt ($d.MaxHzAtCurrentRes + 5)) {
-        $adv += (" (참고: 더 낮은 해상도에서는 최대 {0}Hz까지 선택할 수 있습니다.)" -f $d.MaxHzAny)
+        $adv += ((Txt " (참고: 더 낮은 해상도에서는 최대 {0}Hz까지 선택할 수 있습니다.)" " (Note: up to {0}Hz is available at lower resolutions.)") -f $d.MaxHzAny)
       }
       Add-Result $cat $label $S_INFO $found $adv
     }
@@ -1183,22 +1290,22 @@ function Invoke-DisplayCheck {
       if ($d.Height -gt $d.Width -and $tw -gt $th) { $tw = [int]$nat[1]; $th = [int]$nat[0] }
       $thz = Get-MaxHzAtRes $d.DeviceName $tw $th
       if ($thz -gt 1) {
-        Add-Fix -Id ('display-res:' + $d.DeviceName) -Category $cat -Title ($label + ' 해상도') -From ("{0}x{1}" -f $d.Width, $d.Height) -To ("{0}x{1} {2}Hz" -f $tw, $th, $thz) -Kind 'Display' -Params @{ Device = [string]$d.DeviceName; Width = $tw; Height = $th; Hz = $thz } -Note '모니터 기본(권장) 해상도로 바꿉니다. 글자·아이콘 크기가 달라질 수 있으니 일부러 낮춘 것이라면 고르지 마세요. 15초 안에 [유지]를 누르지 않으면 원래대로 돌아갑니다.'
+        Add-Fix -Id ('display-res:' + $d.DeviceName) -Category $cat -Title ((Tk $label) + (Txt ' 해상도' ' resolution')) -From ("{0}x{1}" -f $d.Width, $d.Height) -To ("{0}x{1} {2}Hz" -f $tw, $th, $thz) -Kind 'Display' -Params @{ Device = [string]$d.DeviceName; Width = $tw; Height = $th; Hz = $thz } -Note (Txt '모니터 기본(권장) 해상도로 바꿉니다. 글자·아이콘 크기가 달라질 수 있으니 일부러 낮춘 것이라면 고르지 마세요. 15초 안에 [유지]를 누르지 않으면 원래대로 돌아갑니다.' 'Changes to the monitor''s native (recommended) resolution. Text and icon sizes may change, so do not choose this if you lowered it on purpose. If you do not press [Keep] within 15 seconds, it goes back.')
       }
     }
   }
-  Add-Raw '모니터' ($rawLines -join "`n")
+  Add-Raw (Txt '모니터' 'Monitor') ($rawLines -join "`n")
 
   # --- 모니터 케이블이 메인보드(내장 그래픽)에 꽂혀 있는지 ---
   $hasDiscrete = @($vcNames | Where-Object { Test-IsDiscreteGpuName $_ }).Count -gt 0
   if (-not $IsLaptop -and $hasDiscrete) {
     $item = '모니터 케이블 연결 위치'
     if ($onIgpu.Count -eq 0) {
-      Add-Result $cat $item $S_OK '모든 모니터가 그래픽카드에 연결되어 있습니다.' ''
+      Add-Result $cat $item $S_OK (Txt '모든 모니터가 그래픽카드에 연결되어 있습니다.' 'All monitors are connected to the graphics card.') ''
     } elseif ($onIgpu.Count -eq $displays.Count) {
-      Add-Result $cat $item $S_BAD ("모니터가 그래픽카드가 아니라 메인보드(내장 그래픽)에 꽂혀 있습니다: " + ($onIgpu -join ', ')) 'PC 뒷면에서 모니터 케이블을 위쪽 메인보드 단자가 아니라, 아래쪽에 가로로 길게 있는 그래픽카드 단자로 옮겨 꽂으세요. 지금은 그래픽카드 성능을 제대로 못 쓰고 있을 가능성이 큽니다.'
+      Add-Result $cat $item $S_BAD ((Txt "모니터가 그래픽카드가 아니라 메인보드(내장 그래픽)에 꽂혀 있습니다: " "A monitor is plugged into the motherboard (integrated graphics), not the graphics card: ") + ($onIgpu -join ', ')) (Txt 'PC 뒷면에서 모니터 케이블을 위쪽 메인보드 단자가 아니라, 아래쪽에 가로로 길게 있는 그래픽카드 단자로 옮겨 꽂으세요. 지금은 그래픽카드 성능을 제대로 못 쓰고 있을 가능성이 큽니다.' 'At the back of the PC, move the monitor cable from the upper motherboard port to the graphics card port (the long horizontal row lower down). Right now the graphics card''s performance is most likely not being used properly.')
     } else {
-      Add-Result $cat $item $S_WARN ("일부 모니터가 메인보드(내장 그래픽)에 꽂혀 있습니다: " + ($onIgpu -join ', ')) '보조 모니터를 일부러 내장 그래픽에 연결한 것이 아니라면, 게임하는 모니터는 그래픽카드 단자에 꽂으세요.'
+      Add-Result $cat $item $S_WARN ((Txt "일부 모니터가 메인보드(내장 그래픽)에 꽂혀 있습니다: " "Some monitors are plugged into the motherboard (integrated graphics): ") + ($onIgpu -join ', ')) (Txt '보조 모니터를 일부러 내장 그래픽에 연결한 것이 아니라면, 게임하는 모니터는 그래픽카드 단자에 꽂으세요.' 'Unless you connected a secondary monitor to the integrated graphics on purpose, plug the gaming monitor into the graphics card.')
     }
   }
 }
@@ -1208,31 +1315,31 @@ function Invoke-DisplayCheck {
 # ============================================================
 function Invoke-PagefileCheck([string]$Cat) {
   $item = '가상 메모리(페이지 파일)'
-  $adv  = '가상 메모리를 끄거나 작게 줄여도 PC가 빨라지지 않고, 램이 모자랄 때 게임이 튕기거나 "메모리 부족" 오류가 날 수 있습니다. Win+R → sysdm.cpl → [고급] 탭 → 성능 [설정] → [고급] 탭 → 가상 메모리 [변경]에서 "모든 드라이브에 대한 페이징 파일 크기 자동 관리"를 켜 두는 것을 권장합니다.'
+  $adv  = (Txt '가상 메모리를 끄거나 작게 줄여도 PC가 빨라지지 않고, 램이 모자랄 때 게임이 튕기거나 "메모리 부족" 오류가 날 수 있습니다. Win+R → sysdm.cpl → [고급] 탭 → 성능 [설정] → [고급] 탭 → 가상 메모리 [변경]에서 "모든 드라이브에 대한 페이징 파일 크기 자동 관리"를 켜 두는 것을 권장합니다.' 'Turning virtual memory off or making it small does not speed up the PC, and games can crash or show "out of memory" errors when RAM runs short. It is recommended to turn on "Automatically manage paging file size for all drives" in Win+R → sysdm.cpl → [Advanced] tab → Performance [Settings] → [Advanced] tab → Virtual memory [Change].')
   try {
     $cs       = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
     $usage    = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)
     $settings = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue)
     $allocMB  = [double](($usage | Measure-Object -Property AllocatedBaseSize -Sum).Sum)
     $setText  = (($settings | ForEach-Object { "{0} {1}-{2}MB" -f ([string]$_.Name).Substring(0, [math]::Min(2, ([string]$_.Name).Length)), $_.InitialSize, $_.MaximumSize }) -join ', ')
-    Add-Raw '페이지 파일' ("Auto={0} | Files={1} | AllocatedMB={2} | Settings={3}" -f $cs.AutomaticManagedPagefile, $usage.Count, $allocMB, $setText)
+    Add-Raw (Txt '페이지 파일' 'Page file') ("Auto={0} | Files={1} | AllocatedMB={2} | Settings={3}" -f $cs.AutomaticManagedPagefile, $usage.Count, $allocMB, $setText)
     $sysManaged = @($settings | Where-Object { [int]$_.InitialSize -eq 0 -and [int]$_.MaximumSize -eq 0 }).Count -gt 0
-    $pfNote = '가상 메모리(페이지 파일)를 윈도우가 알아서 관리하도록 바꿉니다. 직접 정해 둔 크기 설정은 사라지고(되돌리기로 복구 가능), PC를 다시 시작해야 적용됩니다.'
+    $pfNote = (Txt '가상 메모리(페이지 파일)를 윈도우가 알아서 관리하도록 바꿉니다. 직접 정해 둔 크기 설정은 사라지고(되돌리기로 복구 가능), PC를 다시 시작해야 적용됩니다.' 'Lets Windows manage virtual memory (page file) automatically. The size you set yourself is removed (can be restored with undo), and it applies after a restart.')
     if ($cs.AutomaticManagedPagefile) {
-      Add-Result $Cat $item $S_OK '윈도우가 자동으로 관리 중 (권장 설정)' ''
+      Add-Result $Cat $item $S_OK (Txt '윈도우가 자동으로 관리 중 (권장 설정)' 'Managed automatically by Windows (recommended)') ''
     } elseif ($usage.Count -eq 0) {
-      Add-Result $Cat $item $S_WARN '꺼져 있습니다.' $adv
-      Add-Fix -Id 'pagefile-auto' -Category $Cat -Title '가상 메모리 자동 관리 켜기' -From '꺼짐' -To '윈도우 자동 관리' -Kind 'Pagefile' -Params @{} -Note $pfNote -Reboot -NeedAdmin -System
+      Add-Result $Cat $item $S_WARN (Txt '꺼져 있습니다.' 'Turned off.') $adv
+      Add-Fix -Id 'pagefile-auto' -Category $Cat -Title (Txt '가상 메모리 자동 관리 켜기' 'Turn on automatic virtual memory') -From (Txt '꺼짐' 'Off') -To (Txt '윈도우 자동 관리' 'Managed by Windows') -Kind 'Pagefile' -Params @{} -Note $pfNote -Reboot -NeedAdmin -System
     } elseif ($sysManaged) {
-      Add-Result $Cat $item $S_OK ("시스템이 크기를 관리 중 (지금 {0}GB)" -f [math]::Round($allocMB / 1024, 1)) ''
+      Add-Result $Cat $item $S_OK ((Txt "시스템이 크기를 관리 중 (지금 {0}GB)" "System managed size (now {0}GB)") -f [math]::Round($allocMB / 1024, 1)) ''
     } elseif ($allocMB -lt 4096) {
-      Add-Result $Cat $item $S_WARN ("직접 설정됨, 합계 {0}GB로 작습니다." -f [math]::Round($allocMB / 1024, 1)) $adv
-      Add-Fix -Id 'pagefile-auto' -Category $Cat -Title '가상 메모리 자동 관리 켜기' -From ("직접 설정 {0}GB" -f [math]::Round($allocMB / 1024, 1)) -To '윈도우 자동 관리' -Kind 'Pagefile' -Params @{} -Note $pfNote -Reboot -NeedAdmin -System
+      Add-Result $Cat $item $S_WARN ((Txt "직접 설정됨, 합계 {0}GB로 작습니다." "Set manually, {0}GB in total, which is small.") -f [math]::Round($allocMB / 1024, 1)) $adv
+      Add-Fix -Id 'pagefile-auto' -Category $Cat -Title (Txt '가상 메모리 자동 관리 켜기' 'Turn on automatic virtual memory') -From ((Txt "직접 설정 {0}GB" "Manual {0}GB") -f [math]::Round($allocMB / 1024, 1)) -To (Txt '윈도우 자동 관리' 'Managed by Windows') -Kind 'Pagefile' -Params @{} -Note $pfNote -Reboot -NeedAdmin -System
     } else {
-      Add-Result $Cat $item $S_OK ("직접 설정됨 (합계 {0}GB)" -f [math]::Round($allocMB / 1024, 1)) ''
+      Add-Result $Cat $item $S_OK ((Txt "직접 설정됨 (합계 {0}GB)" "Set manually ({0}GB in total)") -f [math]::Round($allocMB / 1024, 1)) ''
     }
   } catch {
-    Add-Raw '페이지 파일 오류' $_.Exception.Message
+    Add-Raw (Txt '페이지 파일 오류' 'Page file error') $_.Exception.Message
   }
 }
 
@@ -1240,7 +1347,7 @@ function Invoke-MemoryCheck {
   $cat = '메모리(램)'
   $mods = @(Get-CimInstance Win32_PhysicalMemory)
   if ($mods.Count -eq 0) {
-    Add-Result $cat '램 정보' $S_NA '램 정보를 읽을 수 없습니다.' ''
+    Add-Result $cat '램 정보' $S_NA (Txt '램 정보를 읽을 수 없습니다.' 'Cannot read RAM information.') ''
     return
   }
 
@@ -1265,7 +1372,7 @@ function Invoke-MemoryCheck {
       Volt   = [int]$m.ConfiguredVoltage
     }
   }
-  Add-Raw '램 모듈' ($rows | Format-Table -AutoSize | Out-String -Width 250)
+  Add-Raw (Txt '램 모듈' 'RAM modules') ($rows | Format-Table -AutoSize | Out-String -Width 250)
 
   $n        = $rows.Count
   $total    = ($rows | Measure-Object -Property SizeGB -Sum).Sum
@@ -1280,29 +1387,29 @@ function Invoke-MemoryCheck {
   if ($rateds.Count) { $ratedSpd = ($rateds | Measure-Object -Minimum).Minimum }
   $sizes    = (($rows | ForEach-Object { "{0}GB" -f $_.SizeGB }) -join ' + ')
   $slotList = (($rows | ForEach-Object { $_.Slot }) -join ' / ')
-  if ($slots -gt 0) { $slotText = ("슬롯 {0}개 중 {1}개 사용" -f $slots, $n) } else { $slotText = ("{0}개 장착" -f $n) }
+  if ($slots -gt 0) { $slotText = ((Txt "슬롯 {0}개 중 {1}개 사용" "{1} of {0} slots used") -f $slots, $n) } else { $slotText = ((Txt "{0}개 장착" "{0} installed") -f $n) }
   $isSoldered = ($type -like 'LPDDR*')
 
   $Sys['램'] = ("{0}GB {1} ({2}), {3} MT/s" -f $total, $type, $sizes, $cfg)
-  Add-Result $cat '구성' $S_INFO ("총 {0}GB {1}, {2}, {3}, 현재 {4} MT/s" -f $total, $type, $sizes, $slotText, $cfg) ''
+  Add-Result $cat '구성' $S_INFO ((Txt "총 {0}GB {1}, {2}, {3}, 현재 {4} MT/s" "{0}GB total {1}, {2}, {3}, now {4} MT/s") -f $total, $type, $sizes, $slotText, $cfg) ''
 
   # --- 용량 ---
   $usableGB = $null
   try { $usableGB = [math]::Round([double](Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1) } catch { }
-  $capFound = ("설치 {0}GB" -f $total)
-  if ($usableGB) { $capFound += (", 윈도우가 쓸 수 있는 양 {0}GB" -f $usableGB) }
+  $capFound = ((Txt "설치 {0}GB" "{0}GB installed") -f $total)
+  if ($usableGB) { $capFound += ((Txt ", 윈도우가 쓸 수 있는 양 {0}GB" ", usable by Windows {0}GB") -f $usableGB) }
   if ($usableGB -and ($total - $usableGB) -gt [math]::Max(3, $total * 0.15)) {
-    Add-Result $cat '용량' $S_WARN ($capFound + '. 설치된 램 일부를 윈도우가 쓰지 못하고 있습니다.') 'BIOS에서 내장 그래픽용 메모리를 크게 잡아 두었거나, 시스템 구성(Win+R → msconfig) → [부팅] → [고급 옵션]의 "최대 메모리"가 체크되어 있는 경우입니다. 후자라면 체크를 해제하고 재시작하세요.'
+    Add-Result $cat '용량' $S_WARN ($capFound + (Txt '. 설치된 램 일부를 윈도우가 쓰지 못하고 있습니다.' '. Part of the installed RAM cannot be used by Windows.')) (Txt 'BIOS에서 내장 그래픽용 메모리를 크게 잡아 두었거나, 시스템 구성(Win+R → msconfig) → [부팅] → [고급 옵션]의 "최대 메모리"가 체크되어 있는 경우입니다. 후자라면 체크를 해제하고 재시작하세요.' 'The BIOS may reserve a lot of memory for integrated graphics, or "Maximum memory" may be checked in System Configuration (Win+R → msconfig) → [Boot] → [Advanced options]. In the latter case, uncheck it and restart.')
   } elseif ($total -lt 8) {
-    if ($IsLaptop) { Add-Result $cat '용량' $S_WARN $capFound '8GB 미만은 요즘 윈도우와 게임에 부족합니다.' }
-    else { Add-Result $cat '용량' $S_BAD $capFound '8GB 미만은 요즘 윈도우와 게임에 부족합니다. 같은 램을 추가하는 것을 권장합니다.' }
+    if ($IsLaptop) { Add-Result $cat '용량' $S_WARN $capFound (Txt '8GB 미만은 요즘 윈도우와 게임에 부족합니다.' 'Less than 8GB is not enough for today''s Windows and games.') }
+    else { Add-Result $cat '용량' $S_BAD $capFound (Txt '8GB 미만은 요즘 윈도우와 게임에 부족합니다. 같은 램을 추가하는 것을 권장합니다.' 'Less than 8GB is not enough for today''s Windows and games. Adding the same RAM is recommended.') }
   } elseif ($total -lt 16) {
-    if ($IsLaptop) { Add-Result $cat '용량' $S_INFO $capFound '게임용으로는 16GB 이상을 권장합니다.' }
-    else { Add-Result $cat '용량' $S_WARN $capFound '요즘 게임은 16GB 이상을 권장합니다. 램을 늘리면 끊김이 줄어들 수 있습니다.' }
+    if ($IsLaptop) { Add-Result $cat '용량' $S_INFO $capFound (Txt '게임용으로는 16GB 이상을 권장합니다.' '16GB or more is recommended for gaming.') }
+    else { Add-Result $cat '용량' $S_WARN $capFound (Txt '요즘 게임은 16GB 이상을 권장합니다. 램을 늘리면 끊김이 줄어들 수 있습니다.' 'Recent games recommend 16GB or more. More RAM can reduce stutter.') }
   } elseif ($total -ge 32) {
-    Add-Result $cat '용량' $S_OK ($capFound + '. 넉넉합니다.') ''
+    Add-Result $cat '용량' $S_OK ($capFound + (Txt '. 넉넉합니다.' '. Plenty.')) ''
   } else {
-    Add-Result $cat '용량' $S_OK ($capFound + '. 게임용으로 충분합니다.') ''
+    Add-Result $cat '용량' $S_OK ($capFound + (Txt '. 게임용으로 충분합니다.' '. Enough for gaming.')) ''
   }
 
   # --- 가상 메모리 ---
@@ -1310,24 +1417,24 @@ function Invoke-MemoryCheck {
 
   # --- 채널(싱글/듀얼) ---
   $item = '채널(싱글/듀얼)'
-  $moveAdv = 'PC 전원을 완전히 끄고 전원 케이블도 뽑은 뒤, 메인보드 설명서의 권장 슬롯으로 옮기세요. 램 슬롯이 4개인 보드는 보통 CPU 쪽에서 세어 2번째·4번째 슬롯(이름으로는 A2·B2)입니다. 양쪽 끝 걸쇠가 "딸깍" 할 때까지 꾹 눌러 꽂고, 옮긴 직후 첫 부팅은 메인보드가 램을 새로 맞추느라 몇 분 동안 화면이 안 나오거나 저절로 몇 번 다시 켜질 수 있으니 전원을 끄지 말고 기다리세요(최대 10분). 평소 켤 때 ''삐'' 소리가 나는 PC라면 그 소리가 나면 통과한 것이고, 메인보드에 DRAM 표시등이 있으면 그 불이 꺼질 때까지 기다리면 됩니다. 끝내 켜지지 않으면 원래 자리로 다시 꽂으면 예전처럼 켜집니다.'
+  $moveAdv = (Txt 'PC 전원을 완전히 끄고 전원 케이블도 뽑은 뒤, 메인보드 설명서의 권장 슬롯으로 옮기세요. 램 슬롯이 4개인 보드는 보통 CPU 쪽에서 세어 2번째·4번째 슬롯(이름으로는 A2·B2)입니다. 양쪽 끝 걸쇠가 "딸깍" 할 때까지 꾹 눌러 꽂고, 옮긴 직후 첫 부팅은 메인보드가 램을 새로 맞추느라 몇 분 동안 화면이 안 나오거나 저절로 몇 번 다시 켜질 수 있으니 전원을 끄지 말고 기다리세요(최대 10분). 평소 켤 때 ''삐'' 소리가 나는 PC라면 그 소리가 나면 통과한 것이고, 메인보드에 DRAM 표시등이 있으면 그 불이 꺼질 때까지 기다리면 됩니다. 끝내 켜지지 않으면 원래 자리로 다시 꽂으면 예전처럼 켜집니다.' 'Turn the PC off completely and unplug the power cable, then move the RAM to the slots recommended in the motherboard manual. On boards with 4 RAM slots, these are usually the 2nd and 4th slots counted from the CPU (named A2 and B2). Press firmly until the latches at both ends click. The first boot after moving can show no picture for a few minutes or restart by itself several times while the motherboard re-trains the RAM, so do not turn it off; just wait (up to 10 minutes). If your PC normally beeps at startup, the beep means it passed; if the motherboard has a DRAM light, wait until it goes off. If it never starts, put the RAM back where it was and it will start as before.')
   if ($isSoldered) {
-    Add-Result $cat $item $S_INFO '메인보드에 붙어 있는 램(LPDDR)이라 재장착·추가 대상이 아닙니다.' ''
+    Add-Result $cat $item $S_INFO (Txt '메인보드에 붙어 있는 램(LPDDR)이라 재장착·추가 대상이 아닙니다.' 'The RAM is soldered to the motherboard (LPDDR), so it cannot be reseated or added.') ''
   } elseif ($n -eq 1) {
-    $found = '램이 1개만 꽂혀 있어 싱글 채널로 동작합니다.'
-    $adv   = '같은 모델의 램을 1개 더 장착하면 듀얼 채널이 되어 게임 성능(특히 CPU 영향이 큰 게임)과 내장 그래픽 성능이 크게 오를 수 있습니다.'
-    if ($IsLaptop) { Add-Result $cat $item $S_WARN $found ($adv + ' 노트북은 빈 램 슬롯이 있는지 먼저 확인하세요.') }
+    $found = (Txt '램이 1개만 꽂혀 있어 싱글 채널로 동작합니다.' 'Only 1 RAM stick is installed, so it runs in single channel.')
+    $adv   = (Txt '같은 모델의 램을 1개 더 장착하면 듀얼 채널이 되어 게임 성능(특히 CPU 영향이 큰 게임)과 내장 그래픽 성능이 크게 오를 수 있습니다.' 'Adding 1 more stick of the same model gives dual channel, which can greatly improve game performance (especially CPU-heavy games) and integrated graphics performance.')
+    if ($IsLaptop) { Add-Result $cat $item $S_WARN $found ($adv + (Txt ' 노트북은 빈 램 슬롯이 있는지 먼저 확인하세요.' ' On a laptop, first check whether there is an empty RAM slot.')) }
     else { Add-Result $cat $item $S_BAD $found $adv }
   } else {
     $keys = @($rows | ForEach-Object { $_.Key })
     if (@($keys | Where-Object { -not $_ }).Count -gt 0) {
-      Add-Result $cat $item $S_INFO ("슬롯 이름으로 채널을 판별하지 못했습니다. 슬롯: " + $slotList) '메인보드 설명서에서 램 2개일 때 권장 슬롯(4슬롯 보드는 보통 A2·B2)에 꽂혀 있는지 확인하세요.'
+      Add-Result $cat $item $S_INFO ((Txt "슬롯 이름으로 채널을 판별하지 못했습니다. 슬롯: " "Could not tell the channel from the slot names. Slots: ") + $slotList) (Txt '메인보드 설명서에서 램 2개일 때 권장 슬롯(4슬롯 보드는 보통 A2·B2)에 꽂혀 있는지 확인하세요.' 'Check in the motherboard manual that 2 sticks are in the recommended slots (usually A2 and B2 on 4-slot boards).')
     } else {
       $distinct = @($keys | Sort-Object -Unique)
       if ($distinct.Count -ge 2) {
-        Add-Result $cat $item $S_OK ("듀얼 채널로 동작하는 것으로 보입니다 (슬롯 이름 기준 추정). 슬롯: " + $slotList) ''
+        Add-Result $cat $item $S_OK ((Txt "듀얼 채널로 동작하는 것으로 보입니다 (슬롯 이름 기준 추정). 슬롯: " "Seems to run in dual channel (estimated from slot names). Slots: ") + $slotList) ''
       } else {
-        $found = ("램 {0}개가 모두 같은 채널 슬롯에 꽂힌 것으로 보여 싱글 채널로 동작할 가능성이 큽니다 (슬롯 이름 기준 추정). 슬롯: {1}" -f $n, $slotList)
+        $found = ((Txt "램 {0}개가 모두 같은 채널 슬롯에 꽂힌 것으로 보여 싱글 채널로 동작할 가능성이 큽니다 (슬롯 이름 기준 추정). 슬롯: {1}" "All {0} RAM sticks seem to be in slots of the same channel, so it is likely running in single channel (estimated from slot names). Slots: {1}") -f $n, $slotList)
         $adv   = $moveAdv
         $shorts = @($rows | ForEach-Object { $_.Short })
         if ($n -eq 2 -and $slots -eq 4 -and @($shorts | Where-Object { -not $_ }).Count -eq 0) {
@@ -1336,7 +1443,7 @@ function Invoke-MemoryCheck {
             $moveFrom = @($shorts | Where-Object { $_ -ne $keep }) | Select-Object -First 1
             if ($keep -eq 'A2') { $moveTo = 'B2' } else { $moveTo = 'A2' }
             if ($moveFrom) {
-              $adv = ("지금은 {0}·{1}에 꽂혀 있습니다. {2}에 꽂힌 램 1개를 {3} 슬롯으로 옮기면 권장 위치(A2·B2)가 됩니다. " -f $shorts[0], $shorts[1], $moveFrom, $moveTo) + $moveAdv
+              $adv = ((Txt "지금은 {0}·{1}에 꽂혀 있습니다. {2}에 꽂힌 램 1개를 {3} 슬롯으로 옮기면 권장 위치(A2·B2)가 됩니다. " "Now they are in {0} and {1}. Moving the stick in {2} to slot {3} gives the recommended position (A2 and B2). ") -f $shorts[0], $shorts[1], $moveFrom, $moveTo) + $moveAdv
             }
           }
         }
@@ -1349,13 +1456,13 @@ function Invoke-MemoryCheck {
   $partsU = @($rows | ForEach-Object { $_.Part } | Sort-Object -Unique)
   $sizesU = @($rows | ForEach-Object { $_.SizeGB } | Sort-Object -Unique)
   if (-not $isSoldered -and $n -ge 2 -and ($partsU.Count -gt 1 -or $sizesU.Count -gt 1)) {
-    Add-Result $cat '램 혼용' $S_WARN ("서로 다른 램이 섞여 있습니다: " + ($partsU -join ', ')) '다른 램을 섞으면 느린 쪽 속도에 맞춰지거나, XMP/EXPO를 켰을 때 불안정할 수 있습니다. 가능하면 같은 제품 2개(키트)로 맞추는 게 좋습니다.'
+    Add-Result $cat '램 혼용' $S_WARN ((Txt "서로 다른 램이 섞여 있습니다: " "Different RAM sticks are mixed: ") + ($partsU -join ', ')) (Txt '다른 램을 섞으면 느린 쪽 속도에 맞춰지거나, XMP/EXPO를 켰을 때 불안정할 수 있습니다. 가능하면 같은 제품 2개(키트)로 맞추는 게 좋습니다.' 'Mixing different RAM can make it run at the slower stick''s speed or be unstable with XMP/EXPO on. If possible, use a matching pair (kit) of the same product.')
   }
 
   # --- 램 속도 (XMP/EXPO) ---
   $item = '램 속도(XMP/EXPO)'
   if ($IsLaptop -or $isSoldered) {
-    Add-Result $cat '램 속도' $S_INFO ("현재 {0} MT/s로 동작 중입니다." -f $cfg) '노트북은 보통 램 속도를 따로 설정하지 않습니다.'
+    Add-Result $cat '램 속도' $S_INFO ((Txt "현재 {0} MT/s로 동작 중입니다." "Running now at {0} MT/s.") -f $cfg) (Txt '노트북은 보통 램 속도를 따로 설정하지 않습니다.' 'Laptops usually do not let you set the RAM speed.')
     return
   }
   $rated = $null
@@ -1365,26 +1472,26 @@ function Invoke-MemoryCheck {
   }
   $prof   = Get-MemProfileInfo $type
   $xmpAdv = $prof.How
-  if ($type -eq 'DDR5' -and $n -ge 4) { $xmpAdv += ' (DDR5를 4개 꽂으면 고속 동작이 어려워 속도를 낮춰 쓰는 경우가 흔합니다.)' }
+  if ($type -eq 'DDR5' -and $n -ge 4) { $xmpAdv += (Txt ' (DDR5를 4개 꽂으면 고속 동작이 어려워 속도를 낮춰 쓰는 경우가 흔합니다.)' ' (With 4 DDR5 sticks, high speeds are hard, so a lower speed is common.)') }
 
   if ($rated -and $rated.Kind -eq 'OC' -and $cfg -gt 0 -and $cfg -lt ($rated.Speed - 100)) {
-    Add-Result $cat $item $S_WARN ("제품번호로 보면 정격 {0} MT/s 램인데 현재 {1} MT/s로 동작 중입니다. {2}가 꺼져 있을 가능성이 큽니다." -f $rated.Speed, $cfg, $prof.Name) $xmpAdv
+    Add-Result $cat $item $S_WARN ((Txt "제품번호로 보면 정격 {0} MT/s 램인데 현재 {1} MT/s로 동작 중입니다. {2}가 꺼져 있을 가능성이 큽니다." "By its part number this RAM is rated {0} MT/s, but it is running now at {1} MT/s. {2} is most likely off.") -f $rated.Speed, $cfg, $prof.Name) $xmpAdv
   } elseif ($rated -and $rated.Kind -eq 'OC') {
-    Add-Result $cat $item $S_OK ("정격 {0} MT/s에 맞게 {1} MT/s로 동작 중입니다 ({2} 켜짐 추정)." -f $rated.Speed, $cfg, $prof.Name) ''
+    Add-Result $cat $item $S_OK ((Txt "정격 {0} MT/s에 맞게 {1} MT/s로 동작 중입니다 ({2} 켜짐 추정)." "Running now at {1} MT/s, matching its rating of {0} MT/s ({2} on, estimated).") -f $rated.Speed, $cfg, $prof.Name) ''
   } elseif ($rated -and $rated.Kind -eq 'JEDEC' -and $ratedSpd -gt 0 -and $cfg -gt 0 -and $cfg -lt ($ratedSpd - 100)) {
-    Add-Result $cat $item $S_INFO ("제조사 기본형(JEDEC) 램으로 보입니다. 램 자체는 {0} MT/s까지 되는데 지금은 {1} MT/s로 동작 중입니다." -f $ratedSpd, $cfg) 'CPU나 메인보드가 정한 기본 속도에 맞춰 낮춰진 것이라 고장은 아닙니다. DDR5를 4개 꽂았거나, CPU가 공식으로 지원하는 램 속도가 이보다 낮으면 흔히 이렇게 됩니다. 이런 램은 XMP/EXPO 설정이 없고, BIOS에서 속도를 직접 올리는 것은 CPU 기준으로는 오버클럭이라 잘 모르면 지금처럼 쓰는 것이 안전합니다.'
+    Add-Result $cat $item $S_INFO ((Txt "제조사 기본형(JEDEC) 램으로 보입니다. 램 자체는 {0} MT/s까지 되는데 지금은 {1} MT/s로 동작 중입니다." "It seems to be standard (JEDEC) RAM. The RAM itself can do {0} MT/s, but it is running now at {1} MT/s.") -f $ratedSpd, $cfg) (Txt 'CPU나 메인보드가 정한 기본 속도에 맞춰 낮춰진 것이라 고장은 아닙니다. DDR5를 4개 꽂았거나, CPU가 공식으로 지원하는 램 속도가 이보다 낮으면 흔히 이렇게 됩니다. 이런 램은 XMP/EXPO 설정이 없고, BIOS에서 속도를 직접 올리는 것은 CPU 기준으로는 오버클럭이라 잘 모르면 지금처럼 쓰는 것이 안전합니다.' 'It was lowered to the default speed set by the CPU or motherboard, so it is not a fault. This often happens with 4 DDR5 sticks, or when the CPU''s official RAM speed is lower. This kind of RAM has no XMP/EXPO setting, and raising the speed in the BIOS counts as overclocking for the CPU, so if you are unsure, it is safest to leave it as it is.')
   } elseif ($rated -and $rated.Kind -eq 'JEDEC') {
-    Add-Result $cat $item $S_OK ("제조사 기본형(JEDEC) 램으로 보이며 {0} MT/s로 정상 동작 중입니다. 이런 램은 XMP/EXPO 설정이 없습니다." -f $cfg) ''
+    Add-Result $cat $item $S_OK ((Txt "제조사 기본형(JEDEC) 램으로 보이며 {0} MT/s로 정상 동작 중입니다. 이런 램은 XMP/EXPO 설정이 없습니다." "It seems to be standard (JEDEC) RAM, running now at {0} MT/s, which is normal. This kind of RAM has no XMP/EXPO setting.") -f $cfg) ''
   } elseif (($type -eq 'DDR4' -and $cfg -gt 0 -and $cfg -le 2666) -or ($type -eq 'DDR5' -and $cfg -gt 0 -and $cfg -le 4800)) {
-    Add-Result $cat $item $S_WARN ("현재 {0} MT/s로, {1} 기본(JEDEC) 속도로 동작 중일 수 있습니다." -f $cfg, $type) ('램 옆면 스티커나 포장에 3200·3600(DDR4) 또는 6000(DDR5)처럼 더 높은 속도가 적혀 있다면 BIOS에서 ' + $prof.Name + '를 켜야 그 속도가 납니다. ' + $xmpAdv)
+    Add-Result $cat $item $S_WARN ((Txt "현재 {0} MT/s로, {1} 기본(JEDEC) 속도로 동작 중일 수 있습니다." "Running now at {0} MT/s; it may be running at the {1} default (JEDEC) speed.") -f $cfg, $type) ((Txt '램 옆면 스티커나 포장에 3200·3600(DDR4) 또는 6000(DDR5)처럼 더 높은 속도가 적혀 있다면 BIOS에서 ' 'If the sticker on the RAM or its box shows a higher speed such as 3200/3600 (DDR4) or 6000 (DDR5), turn on ') + $prof.Name + (Txt '를 켜야 그 속도가 납니다. ' ' in the BIOS to get that speed. ') + $xmpAdv)
   } elseif ($type -eq 'DDR4' -and $ratedSpd -ge 2933 -and $cfg -gt 0 -and $cfg -ge ($ratedSpd - 100)) {
-    Add-Result $cat $item $S_INFO ("현재 {0} MT/s로, 램이 알려 주는 기본 속도({1})로 동작 중입니다. 기본 속도가 {1}인 DDR4 램은 대부분 XMP가 없는 제조사 기본형이라 지금이 정상일 가능성이 큽니다(추정)." -f $cfg, $ratedSpd) ('램 옆면 스티커에 이보다 높은 속도(예: DDR4-3200·3600)가 적혀 있을 때만 해당합니다. 그럴 때는 BIOS에서 ' + $prof.Name + '를 켜면 됩니다. BIOS를 만지기 전에 보고서 아래쪽의 "BIOS 주의사항"을 먼저 읽어 주세요.')
+    Add-Result $cat $item $S_INFO ((Txt "현재 {0} MT/s로, 램이 알려 주는 기본 속도({1})로 동작 중입니다. 기본 속도가 {1}인 DDR4 램은 대부분 XMP가 없는 제조사 기본형이라 지금이 정상일 가능성이 큽니다(추정)." "Running now at {0} MT/s, the default speed the RAM reports ({1}). DDR4 RAM with a default of {1} is mostly standard RAM without XMP, so this is most likely normal (estimated).") -f $cfg, $ratedSpd) ((Txt '램 옆면 스티커에 이보다 높은 속도(예: DDR4-3200·3600)가 적혀 있을 때만 해당합니다. 그럴 때는 BIOS에서 ' 'This applies only if the RAM sticker shows a higher speed (e.g. DDR4-3200/3600). In that case, turn on ') + $prof.Name + (Txt '를 켜면 됩니다. BIOS를 만지기 전에 보고서 아래쪽의 "BIOS 주의사항"을 먼저 읽어 주세요.' ' in the BIOS. Before touching the BIOS, please read "BIOS cautions" at the bottom of the report first.'))
   } elseif (($type -eq 'DDR4' -and $cfg -gt 0 -and $cfg -lt 3200) -or ($type -eq 'DDR5' -and $cfg -gt 0 -and $cfg -lt 6000)) {
-    $f = ("현재 {0} MT/s로 동작 중입니다." -f $cfg)
-    if ($ratedSpd -gt 0) { $f += (" (램이 알려 주는 기본 속도 {0})" -f $ratedSpd) }
-    Add-Result $cat $item $S_INFO $f ("램 옆면 스티커에 이보다 높은 속도(예: DDR4-3200, DDR5-6000)가 적혀 있으면 BIOS에서 {0}를 켜면 그 속도가 납니다. 스티커 속도가 지금과 같거나 XMP가 없는 기본형 램이면 지금이 정상입니다. {1}" -f $prof.Name, $xmpAdv)
+    $f = ((Txt "현재 {0} MT/s로 동작 중입니다." "Running now at {0} MT/s.") -f $cfg)
+    if ($ratedSpd -gt 0) { $f += ((Txt " (램이 알려 주는 기본 속도 {0})" " (default speed reported by the RAM: {0})") -f $ratedSpd) }
+    Add-Result $cat $item $S_INFO $f ((Txt "램 옆면 스티커에 이보다 높은 속도(예: DDR4-3200, DDR5-6000)가 적혀 있으면 BIOS에서 {0}를 켜면 그 속도가 납니다. 스티커 속도가 지금과 같거나 XMP가 없는 기본형 램이면 지금이 정상입니다. {1}" "If the RAM sticker shows a higher speed (e.g. DDR4-3200, DDR5-6000), turning on {0} in the BIOS gives that speed. If the sticker speed is the same as now, or it is standard RAM without XMP, this is normal. {1}") -f $prof.Name, $xmpAdv)
   } else {
-    Add-Result $cat $item $S_INFO ("현재 {0} MT/s로 동작 중입니다." -f $cfg) ''
+    Add-Result $cat $item $S_INFO ((Txt "현재 {0} MT/s로 동작 중입니다." "Running now at {0} MT/s.") -f $cfg) ''
   }
 }
 
@@ -1406,7 +1513,7 @@ function Invoke-GpuCheck {
   foreach ($vc in $vcs) {
     $item = ("드라이버: {0}" -f $vc.Name)
     if ($vc.Name -match 'Microsoft (기본|Basic)') {
-      Add-Result $cat '그래픽 드라이버' $S_BAD '그래픽 드라이버가 설치되지 않아 윈도우 기본 드라이버로 동작 중입니다.' '그래픽카드 제조사(NVIDIA·AMD·인텔) 홈페이지에서 최신 드라이버를 설치하세요. 설치 전에는 게임 성능이 크게 떨어지고 고주사율도 안 될 수 있습니다.'
+      Add-Result $cat '그래픽 드라이버' $S_BAD (Txt '그래픽 드라이버가 설치되지 않아 윈도우 기본 드라이버로 동작 중입니다.' 'The graphics driver is not installed, so the basic Windows driver is in use.') (Txt '그래픽카드 제조사(NVIDIA·AMD·인텔) 홈페이지에서 최신 드라이버를 설치하세요. 설치 전에는 게임 성능이 크게 떨어지고 고주사율도 안 될 수 있습니다.' 'Install the latest driver from the graphics card maker''s website (NVIDIA, AMD, Intel). Until then, game performance drops a lot and high refresh rates may not work.')
       continue
     }
     $vendor = Get-GpuVendor ([string]$vc.Name)
@@ -1417,21 +1524,21 @@ function Invoke-GpuCheck {
     $friendly = ''
     if ($vendor -eq 'NVIDIA') {
       $nv = Convert-NvidiaDriverVersion ([string]$vc.DriverVersion)
-      if ($nv) { $friendly = ('NVIDIA 표기 ' + $nv) }
+      if ($nv) { $friendly = ((Txt 'NVIDIA 표기 ' 'NVIDIA version ') + $nv) }
     } elseif ($vendor -eq 'AMD') {
       $rs = Get-AmdSoftwareVersion ([string]$vc.Name)
       if ($rs) { $friendly = ('AMD Software ' + $rs) }
     }
-    $found = ("버전 {0}" -f $vc.DriverVersion)
+    $found = ((Txt "버전 {0}" "version {0}") -f $vc.DriverVersion)
     if ($friendly) { $found += (" ({0})" -f $friendly) }
-    if ($date) { $found += (", 날짜 {0}" -f $date.ToString('yyyy-MM-dd')) }
+    if ($date) { $found += ((Txt ", 날짜 {0}" ", date {0}") -f $date.ToString('yyyy-MM-dd')) }
     $how = Get-DriverHowText $vendor
     $days = $null
     if ($date) { $days = ((Get-Date) - $date).TotalDays }
     if ($null -ne $days -and $days -gt 365) {
-      Add-Result $cat $item $S_WARN ($found + '. 1년 넘게 업데이트되지 않았습니다.') ('최신 드라이버로 업데이트하면 최신 게임 성능과 안정성이 좋아집니다. ' + $how)
+      Add-Result $cat $item $S_WARN ($found + (Txt '. 1년 넘게 업데이트되지 않았습니다.' '. Not updated for over a year.')) ((Txt '최신 드라이버로 업데이트하면 최신 게임 성능과 안정성이 좋아집니다. ' 'Updating to the latest driver improves performance and stability in new games. ') + $how)
     } elseif ($null -ne $days -and $days -gt 180) {
-      Add-Result $cat $item $S_INFO ($found + '. 6개월 넘게 업데이트되지 않았습니다.') ('급하지는 않지만, 새 게임을 하거나 문제가 있으면 최신 버전을 확인해 보세요. ' + $how)
+      Add-Result $cat $item $S_INFO ($found + (Txt '. 6개월 넘게 업데이트되지 않았습니다.' '. Not updated for over 6 months.')) ((Txt '급하지는 않지만, 새 게임을 하거나 문제가 있으면 최신 버전을 확인해 보세요. ' 'Not urgent, but check for the latest version if you play a new game or have problems. ') + $how)
     } else {
       Add-Result $cat $item $S_OK $found ''
     }
@@ -1460,7 +1567,7 @@ function Invoke-GpuCheck {
       }
       Add-Raw 'nvidia-smi BAR1' ("BAR1 Total = {0} MiB" -f $bar1)
     } catch {
-      Add-Raw 'nvidia-smi 오류' $_.Exception.Message
+      Add-Raw (Txt 'nvidia-smi 오류' 'nvidia-smi error') $_.Exception.Message
     }
   }
 
@@ -1470,13 +1577,13 @@ function Invoke-GpuCheck {
     $props = @()
     try { $props = @(Get-PnpDeviceProperty -InstanceId $g.InstanceId -ErrorAction Stop) } catch { }
     $link = Get-PciLinkInfo $props
-    Add-Raw ("PCIe 속성: " + $g.FriendlyName) (Get-PciRawText $props)
+    Add-Raw ((Txt "PCIe 속성: " "PCIe properties: ") + $g.FriendlyName) (Get-PciRawText $props)
     if (-not $link.MaxWidth -or -not $link.CurWidth) { continue }
 
     $cw = [int]$link.CurWidth; $mw = [int]$link.MaxWidth
     $cs = [int]$link.CurSpeed; $ms = [int]$link.MaxSpeed
     $item  = ("PCIe 연결: {0}" -f $g.FriendlyName)
-    $found = ("현재 x{0} (PCIe {1}.0) / 최대 x{2} (PCIe {3}.0)" -f $cw, $cs, $mw, $ms)
+    $found = ((Txt "현재 x{0} (PCIe {1}.0) / 최대 x{2} (PCIe {3}.0)" "now x{0} (PCIe {1}.0) / max x{2} (PCIe {3}.0)") -f $cw, $cs, $mw, $ms)
 
     # 이 PC(메인보드·CPU)가 지원하는 최대 세대
     $sysGen = $null
@@ -1486,34 +1593,34 @@ function Invoke-GpuCheck {
     if ($sysGen -and $sysGen -lt $effGen) { $effGen = $sysGen }
     $genNote = ''
     if ($sysGen -and $ms -gt $sysGen) {
-      $genNote = (" 이 PC(메인보드·CPU)는 PCIe {0}.0까지 지원해서 그래픽카드도 {0}.0으로 동작합니다. 메인보드 한계라 정상이며, 성능 차이는 대부분 작습니다." -f $sysGen)
+      $genNote = ((Txt " 이 PC(메인보드·CPU)는 PCIe {0}.0까지 지원해서 그래픽카드도 {0}.0으로 동작합니다. 메인보드 한계라 정상이며, 성능 차이는 대부분 작습니다." " This PC (motherboard/CPU) supports up to PCIe {0}.0, so the graphics card also runs at {0}.0. This is a motherboard limit and normal; the performance difference is usually small.") -f $sysGen)
     } elseif ($cs -gt 0 -and $ms -gt 0 -and $cs -lt $ms) {
-      $genNote = ' 지금 PCIe 세대가 낮게 보이는 것은 그래픽카드가 쉬고 있을 때 절전하는 정상 동작입니다.'
+      $genNote = (Txt ' 지금 PCIe 세대가 낮게 보이는 것은 그래픽카드가 쉬고 있을 때 절전하는 정상 동작입니다.' ' The low PCIe generation shown now is normal power saving while the graphics card is idle.')
     }
 
     if ($cw -lt $mw) {
       if ($IsLaptop) {
-        Add-Result $cat $item $S_WARN ($found + '. 노트북은 설계상 낮은 배속으로 연결된 경우가 많아 문제가 아닐 수 있습니다.') ''
+        Add-Result $cat $item $S_WARN ($found + (Txt '. 노트북은 설계상 낮은 배속으로 연결된 경우가 많아 문제가 아닐 수 있습니다.' '. Laptops are often designed with fewer lanes, so this may not be a problem.')) ''
         continue
       }
       $sharers = Find-LaneSharers $g
       if ($sharers -and $sharers.Count -gt 0) {
         $names = @($sharers | ForEach-Object { Get-PciDeviceLabel $_ } | Sort-Object -Unique)
         foreach ($s in $sharers) { $script:GpuLaneSharers[[string]$s.InstanceId] = [string]$g.FriendlyName }
-        $msg = ("그래픽카드 슬롯의 레인을 '{0}'와(과) 나눠 쓰고 있어 x{1}로 동작합니다 (두 번째 긴 슬롯에 꽂힌 장치로 추정). {2}." -f ($names -join "', '"), $cw, $found)
+        $msg = ((Txt "그래픽카드 슬롯의 레인을 '{0}'와(과) 나눠 쓰고 있어 x{1}로 동작합니다 (두 번째 긴 슬롯에 꽂힌 장치로 추정). {2}." "The graphics card slot shares lanes with '{0}', so it runs at x{1} (probably a device in the second long slot). {2}.") -f ($names -join "', '"), $cw, $found)
         if ($effGen -ge 4 -and $cw -ge 8) {
-          Add-Result $cat $item $S_INFO ($msg + ' PCIe 4.0 이상에서 x8은 3.0 x16과 속도가 같아 손해가 거의 없습니다.') ''
+          Add-Result $cat $item $S_INFO ($msg + (Txt ' PCIe 4.0 이상에서 x8은 3.0 x16과 속도가 같아 손해가 거의 없습니다.' ' On PCIe 4.0 or newer, x8 is as fast as 3.0 x16, so there is almost no loss.')) ''
         } else {
           $chipNote = ''
-          if ($null -ne $Platform.ChipGen) { $chipNote = (" (이 메인보드의 칩셋 쪽 슬롯은 PCIe {0}.0까지)" -f $Platform.ChipGen) }
-          $adv = ("PCIe {0}.0 x{1}은 이 그래픽카드 성능을 게임에 따라 몇 % 정도 깎을 수 있습니다(대부분 크지는 않음). 선택지는 두 가지입니다. ① 그 장치를 칩셋 쪽 슬롯(보통 맨 아래 긴 슬롯)으로 옮기면 그래픽카드는 x16이 되지만, 옮긴 장치는 느려집니다{2}. ② 지금처럼 두면 그 장치의 속도가 유지됩니다. 옮길 때는 PC를 끄고 전원 케이블을 뽑은 뒤 작업하세요." -f $effGen, $cw, $chipNote)
+          if ($null -ne $Platform.ChipGen) { $chipNote = ((Txt " (이 메인보드의 칩셋 쪽 슬롯은 PCIe {0}.0까지)" " (this motherboard's chipset-side slots go up to PCIe {0}.0)") -f $Platform.ChipGen) }
+          $adv = ((Txt "PCIe {0}.0 x{1}은 이 그래픽카드 성능을 게임에 따라 몇 % 정도 깎을 수 있습니다(대부분 크지는 않음). 선택지는 두 가지입니다. ① 그 장치를 칩셋 쪽 슬롯(보통 맨 아래 긴 슬롯)으로 옮기면 그래픽카드는 x16이 되지만, 옮긴 장치는 느려집니다{2}. ② 지금처럼 두면 그 장치의 속도가 유지됩니다. 옮길 때는 PC를 끄고 전원 케이블을 뽑은 뒤 작업하세요." "PCIe {0}.0 x{1} can cost this graphics card a few percent in some games (usually not much). There are two choices. ① Move that device to a chipset-side slot (usually the lowest long slot): the graphics card gets x16, but the moved device becomes slower{2}. ② Leave it as it is: that device keeps its speed. Before moving anything, turn the PC off and unplug the power cable.") -f $effGen, $cw, $chipNote)
           Add-Result $cat $item $S_WARN $msg $adv
         }
       } else {
-        Add-Result $cat $item $S_BAD ("그래픽카드가 최대 x{0}을 지원하는데 x{1}로만 연결되어 있습니다. {2}." -f $mw, $cw, $found) '두 번째 긴 슬롯에 다른 카드(SSD 연장 보드·랜카드·캡처보드 등)가 꽂혀 있으면 많은 메인보드에서 첫 슬롯이 x8로 줄어듭니다. 그런 카드가 없다면 PC 전원을 끄고 그래픽카드를 맨 위의 긴 슬롯(CPU와 가장 가까운 x16 슬롯)에 끝까지 다시 꽂아 보세요. 일부 메인보드는 특정 M.2 슬롯에 SSD를 꽂아도 그래픽카드 슬롯이 x8로 줄어드니 설명서도 확인하세요.'
+        Add-Result $cat $item $S_BAD ((Txt "그래픽카드가 최대 x{0}을 지원하는데 x{1}로만 연결되어 있습니다. {2}." "The graphics card supports up to x{0} but is connected at only x{1}. {2}.") -f $mw, $cw, $found) (Txt '두 번째 긴 슬롯에 다른 카드(SSD 연장 보드·랜카드·캡처보드 등)가 꽂혀 있으면 많은 메인보드에서 첫 슬롯이 x8로 줄어듭니다. 그런 카드가 없다면 PC 전원을 끄고 그래픽카드를 맨 위의 긴 슬롯(CPU와 가장 가까운 x16 슬롯)에 끝까지 다시 꽂아 보세요. 일부 메인보드는 특정 M.2 슬롯에 SSD를 꽂아도 그래픽카드 슬롯이 x8로 줄어드니 설명서도 확인하세요.' 'If another card (SSD adapter, network card, capture card, etc.) is in the second long slot, many motherboards reduce the first slot to x8. If there is no such card, turn the PC off and reseat the graphics card fully in the top long slot (the x16 slot closest to the CPU). On some motherboards, an SSD in certain M.2 slots also reduces the graphics card slot to x8, so check the manual too.')
       }
     } else {
-      Add-Result $cat $item $S_OK ("정상 배속으로 연결됨. " + $found + '.' + $genNote) ''
+      Add-Result $cat $item $S_OK ((Txt "정상 배속으로 연결됨. " "Connected at full width. ") + $found + '.' + $genNote) ''
     }
   }
 
@@ -1524,11 +1631,11 @@ function Invoke-GpuCheck {
     if ($NvSmi) { $nvName = $NvSmi.Name }
     $supports = Test-NvGamingRtx $nvName '345'
     if ($bar1 -gt 256) {
-      Add-Result $cat $item $S_OK ("켜짐 ({0}, BAR1 {1} MiB)" -f $nvName, $bar1) ''
+      Add-Result $cat $item $S_OK ((Txt "켜짐 ({0}, BAR1 {1} MiB)" "On ({0}, BAR1 {1} MiB)") -f $nvName, $bar1) ''
     } elseif ($supports -and -not $IsLaptop) {
-      Add-Result $cat $item $S_WARN ("꺼짐 ({0}, BAR1 {1} MiB)" -f $nvName, $bar1) ("BIOS에서 'Above 4G Decoding'과 'Re-Size BAR Support'를 켜세요. 윈도우가 UEFI 모드로 설치되어 있고 CSM이 꺼져 있어야 합니다. 게임에 따라 몇 % 정도 좋아질 수 있습니다." + $BiosTail)
+      Add-Result $cat $item $S_WARN ((Txt "꺼짐 ({0}, BAR1 {1} MiB)" "Off ({0}, BAR1 {1} MiB)") -f $nvName, $bar1) ((Txt "BIOS에서 'Above 4G Decoding'과 'Re-Size BAR Support'를 켜세요. 윈도우가 UEFI 모드로 설치되어 있고 CSM이 꺼져 있어야 합니다. 게임에 따라 몇 % 정도 좋아질 수 있습니다." "Turn on 'Above 4G Decoding' and 'Re-Size BAR Support' in the BIOS. Windows must be installed in UEFI mode with CSM off. Some games gain a few percent.") + $BiosTail)
     } else {
-      Add-Result $cat $item $S_INFO ("꺼짐 ({0}). 이 기기에서는 지원하지 않거나 설정할 수 없는 경우가 많습니다." -f $nvName) ''
+      Add-Result $cat $item $S_INFO ((Txt "꺼짐 ({0}). 이 기기에서는 지원하지 않거나 설정할 수 없는 경우가 많습니다." "Off ({0}). This device often does not support it or does not let you set it.") -f $nvName) ''
     }
   }
 }
@@ -1586,23 +1693,23 @@ function Invoke-SteamCheck([string]$Cat) {
   foreach ($b in $byDrive) {
     $media = Get-DriveMedia $b.Drive
     $mt = $media
-    if (-not $mt -or $mt -eq 'Unspecified') { $mt = '종류 모름' }
-    $parts += ("{0}: {1}개({2})" -f $b.Drive, $b.Count, $mt)
+    if (-not $mt -or $mt -eq 'Unspecified') { $mt = (Txt '종류 모름' 'unknown type') }
+    $parts += ((Txt "{0}: {1}개({2})" "{0}: {1} games ({2})") -f $b.Drive, $b.Count, $mt)
     if ($media -eq 'HDD') { $onHdd += $b.Count }
   }
-  Add-Raw '스팀 라이브러리 (드라이브만)' ($parts -join ', ')
-  $found = ("스팀 게임 {0}개 — {1}" -f $total, ($parts -join ', '))
+  Add-Raw (Txt '스팀 라이브러리 (드라이브만)' 'Steam libraries (drives only)') ($parts -join ', ')
+  $found = ((Txt "스팀 게임 {0}개 — {1}" "{0} Steam games — {1}") -f $total, ($parts -join ', '))
   if ($onHdd -gt 0) {
-    Add-Result $Cat '스팀 게임 위치' $S_WARN ("{0}. 그중 {1}개가 하드디스크(HDD)에 있습니다." -f $found, $onHdd) "하드디스크에 있는 게임은 로딩이 길고, 최신 게임 중에는 SSD가 필수인 경우도 있습니다. 자주 하는 게임은 스팀 → 라이브러리 → 게임 우클릭 → 속성 → [설치된 파일] → '설치 폴더 이동'으로 SSD 드라이브로 옮길 수 있습니다(다시 다운로드할 필요 없음)."
+    Add-Result $Cat '스팀 게임 위치' $S_WARN ((Txt "{0}. 그중 {1}개가 하드디스크(HDD)에 있습니다." "{0}. {1} of them are on a hard disk (HDD).") -f $found, $onHdd) (Txt "하드디스크에 있는 게임은 로딩이 길고, 최신 게임 중에는 SSD가 필수인 경우도 있습니다. 자주 하는 게임은 스팀 → 라이브러리 → 게임 우클릭 → 속성 → [설치된 파일] → '설치 폴더 이동'으로 SSD 드라이브로 옮길 수 있습니다(다시 다운로드할 필요 없음)." "Games on a hard disk load slowly, and some new games require an SSD. You can move games you play often to an SSD with Steam → Library → right-click the game → Properties → [Installed Files] → 'Move install folder' (no need to download again).")
   } else {
-    Add-Result $Cat '스팀 게임 위치' $S_OK ($found + '. 하드디스크에 있는 게임은 없습니다.') ''
+    Add-Result $Cat '스팀 게임 위치' $S_OK ($found + (Txt '. 하드디스크에 있는 게임은 없습니다.' '. No games are on a hard disk.')) ''
   }
 }
 
 function Invoke-StorageCheck {
   $cat = '저장장치(SSD/HDD)'
   $pdisks = @()
-  try { $pdisks = @(Get-PhysicalDisk -ErrorAction Stop) } catch { Add-Raw 'Get-PhysicalDisk 오류' $_.Exception.Message }
+  try { $pdisks = @(Get-PhysicalDisk -ErrorAction Stop) } catch { Add-Raw (Txt 'Get-PhysicalDisk 오류' 'Get-PhysicalDisk error') $_.Exception.Message }
   $cDisk = $null
   $script:SystemDiskMedia = ''
   $sysLetter = 'C'
@@ -1627,25 +1734,25 @@ function Invoke-StorageCheck {
     if ($IsAdmin) { try { $rel = $d | Get-StorageReliabilityCounter -ErrorAction Stop } catch { } }
 
     $item  = ("{0} ({1}GB, {2} {3})" -f ([string]$d.FriendlyName).Trim(), $sizeGB, $bus, $media)
-    $parts = @("상태: " + (Convert-HealthKo $health))
+    $parts = @((Txt "상태: " "Health: ") + (Convert-HealthKo $health))
     $wear  = $null
     $hours = $null
     $uncErr = [int64]0
     if ($rel) {
       foreach ($ue in @($rel.ReadErrorsUncorrected, $rel.WriteErrorsUncorrected)) { if ($null -ne $ue -and [int64]$ue -gt 0) { $uncErr += [int64]$ue } }
     }
-    if ($uncErr -gt 0) { $parts += ("고치지 못한 읽기·쓰기 오류 {0}회" -f $uncErr) }
+    if ($uncErr -gt 0) { $parts += ((Txt "고치지 못한 읽기·쓰기 오류 {0}회" "{0} uncorrected read/write errors") -f $uncErr) }
     if ($rel) {
-      if ($null -ne $rel.Wear -and ($bus -eq 'NVMe' -or [int]$rel.Wear -gt 0)) { $wear = [int]$rel.Wear; $parts += ("수명 사용량 {0}%" -f $wear) }
-      if ($rel.Temperature) { $parts += ("온도 {0}°C" -f $rel.Temperature) }
+      if ($null -ne $rel.Wear -and ($bus -eq 'NVMe' -or [int]$rel.Wear -gt 0)) { $wear = [int]$rel.Wear; $parts += ((Txt "수명 사용량 {0}%" "{0}% of life used") -f $wear) }
+      if ($rel.Temperature) { $parts += ((Txt "온도 {0}°C" "temperature {0}°C") -f $rel.Temperature) }
       if ($rel.PowerOnHours) {
         $hours = [int64]$rel.PowerOnHours
-        $parts += ("사용 시간 {0}시간(약 {1}년)" -f $hours, [math]::Round($hours / 8760.0, 1))
+        $parts += ((Txt "사용 시간 {0}시간(약 {1}년)" "{0} hours in use (about {1} years)") -f $hours, [math]::Round($hours / 8760.0, 1))
       }
     } elseif (-not $IsAdmin) {
-      $parts += '수명·온도는 관리자 권한이 있어야 확인 가능'
+      $parts += (Txt '수명·온도는 관리자 권한이 있어야 확인 가능' 'life and temperature need administrator rights to check')
     }
-    if ($isSystem) { $parts += ("윈도우 설치 드라이브({0}:)" -f $sysLetter) }
+    if ($isSystem) { $parts += ((Txt "윈도우 설치 드라이브({0}:)" "Windows drive ({0}:)") -f $sysLetter) }
     $found = ($parts -join ', ')
 
     $raw += ("{0} | bus={1} media={2} health={3} size={4}GB wear={5} temp={6} hours={7} system={8}" -f `
@@ -1653,24 +1760,24 @@ function Invoke-StorageCheck {
 
     if ($uncErr -gt 0) { $raw[$raw.Count - 1] += (" uncorrected={0}" -f $uncErr) }
     if ($health -eq 'Unhealthy') {
-      Add-Result $cat $item $S_BAD $found '디스크 상태가 나쁩니다. 중요한 자료를 바로 백업하고 교체를 검토하세요.'
+      Add-Result $cat $item $S_BAD $found (Txt '디스크 상태가 나쁩니다. 중요한 자료를 바로 백업하고 교체를 검토하세요.' 'The disk is in bad health. Back up important data right away and consider replacing it.')
     } elseif ($health -eq 'Warning') {
-      Add-Result $cat $item $S_WARN $found '디스크에 이상 징후가 있습니다. 중요한 자료를 백업해 두세요.'
+      Add-Result $cat $item $S_WARN $found (Txt '디스크에 이상 징후가 있습니다. 중요한 자료를 백업해 두세요.' 'The disk shows warning signs. Back up important data.')
     } elseif ($uncErr -gt 0) {
-      Add-Result $cat $item $S_WARN $found '디스크가 스스로 고치지 못한 읽기·쓰기 오류를 기록했습니다. 아직 상태가 "좋음"이어도 고장의 초기 신호일 수 있으니 이 디스크의 중요한 자료를 바로 다른 곳에 백업해 두세요.'
+      Add-Result $cat $item $S_WARN $found (Txt '디스크가 스스로 고치지 못한 읽기·쓰기 오류를 기록했습니다. 아직 상태가 "좋음"이어도 고장의 초기 신호일 수 있으니 이 디스크의 중요한 자료를 바로 다른 곳에 백업해 두세요.' 'The disk recorded read/write errors it could not fix itself. Even if its health is still "Good", this can be an early sign of failure, so back up the important data on this disk elsewhere right away.')
     } elseif ($null -ne $wear -and $wear -ge 90) {
-      Add-Result $cat $item $S_BAD $found 'SSD 수명을 거의 다 썼습니다. 자료를 백업하고 교체를 준비하세요.'
+      Add-Result $cat $item $S_BAD $found (Txt 'SSD 수명을 거의 다 썼습니다. 자료를 백업하고 교체를 준비하세요.' 'The SSD is almost worn out. Back up your data and prepare to replace it.')
     } elseif ($null -ne $wear -and $wear -ge 70) {
-      Add-Result $cat $item $S_WARN $found 'SSD 수명을 많이 썼습니다. 자료를 백업해 두고 교체 시기를 미리 생각해 두세요.'
+      Add-Result $cat $item $S_WARN $found (Txt 'SSD 수명을 많이 썼습니다. 자료를 백업해 두고 교체 시기를 미리 생각해 두세요.' 'The SSD has used much of its life. Back up your data and plan a replacement in advance.')
     } elseif ($isSystem -and $media -eq 'HDD') {
-      Add-Result $cat $item $S_WARN ($found + '. 윈도우가 하드디스크(HDD)에 설치되어 있습니다.') '윈도우를 SSD로 옮기면 부팅·프로그램 실행 속도가 크게 빨라집니다.'
+      Add-Result $cat $item $S_WARN ($found + (Txt '. 윈도우가 하드디스크(HDD)에 설치되어 있습니다.' '. Windows is installed on a hard disk (HDD).')) (Txt '윈도우를 SSD로 옮기면 부팅·프로그램 실행 속도가 크게 빨라집니다.' 'Moving Windows to an SSD makes booting and starting programs much faster.')
     } elseif ($null -ne $hours -and $hours -gt 50000) {
-      Add-Result $cat $item $S_INFO ($found + '. 오래 사용한 디스크입니다.') '지금 고장 징후는 없지만 오래 쓴 디스크는 예고 없이 고장 날 수 있습니다. 이 디스크에 있는 중요한 자료(사진·문서 등)는 다른 곳에도 백업해 두세요.'
+      Add-Result $cat $item $S_INFO ($found + (Txt '. 오래 사용한 디스크입니다.' '. This disk has been used for a long time.')) (Txt '지금 고장 징후는 없지만 오래 쓴 디스크는 예고 없이 고장 날 수 있습니다. 이 디스크에 있는 중요한 자료(사진·문서 등)는 다른 곳에도 백업해 두세요.' 'There are no signs of failure now, but old disks can fail without warning. Back up important data on this disk (photos, documents, etc.) elsewhere too.')
     } else {
       Add-Result $cat $item $S_OK $found ''
     }
   }
-  Add-Raw '저장장치' ($raw -join "`n")
+  Add-Raw (Txt '저장장치' 'Storage') ($raw -join "`n")
 
   # --- NVMe SSD PCIe 배속 ---
   $nvmeCtrls = @($PciDevices | Where-Object { (@($_.CompatibleID) -join ' ') -match 'CC_010802' })
@@ -1682,7 +1789,7 @@ function Invoke-StorageCheck {
     $link = Get-PciLinkInfo $props
     $diskName = ''
     try { $diskName = [string](Get-NvmeDiskName $c $props) } catch { }
-    $rawHead = "PCIe 속성: " + $c.FriendlyName
+    $rawHead = (Txt "PCIe 속성: " "PCIe properties: ") + $c.FriendlyName
     if ($diskName -and $diskName -ne [string]$c.FriendlyName) { $rawHead += (" ({0})" -f $diskName) }
     Add-Raw $rawHead (Get-PciRawText $props)
     if (-not $diskName) { $diskName = [string]$c.FriendlyName }
@@ -1691,27 +1798,27 @@ function Invoke-StorageCheck {
     $cw = [int]$link.CurWidth; $mw = [int]$link.MaxWidth
     $cs = [int]$link.CurSpeed; $ms = [int]$link.MaxSpeed
     $item  = ("SSD PCIe 연결: {0}" -f $diskName)
-    $found = ("현재 x{0} (PCIe {1}.0) / 최대 x{2} (PCIe {3}.0), 이론상 최대 약 {4}GB/s" -f $cw, $cs, $mw, $ms, (Get-PcieBandwidth $cs $cw))
+    $found = ((Txt "현재 x{0} (PCIe {1}.0) / 최대 x{2} (PCIe {3}.0), 이론상 최대 약 {4}GB/s" "now x{0} (PCIe {1}.0) / max x{2} (PCIe {3}.0), theoretical max about {4}GB/s") -f $cw, $cs, $mw, $ms, (Get-PcieBandwidth $cs $cw))
     $shareNote = ''
-    if ($GpuLaneSharers.ContainsKey([string]$c.InstanceId)) { $shareNote = ' 그래픽카드와 레인을 나눠 쓰는 슬롯(두 번째 긴 슬롯의 연장 보드 등)에 있습니다(추정).' }
+    if ($GpuLaneSharers.ContainsKey([string]$c.InstanceId)) { $shareNote = (Txt ' 그래픽카드와 레인을 나눠 쓰는 슬롯(두 번째 긴 슬롯의 연장 보드 등)에 있습니다(추정).' ' It is in a slot that shares lanes with the graphics card (e.g. an adapter in the second long slot) (estimated).') }
     $onChip = ($null -ne $chipGen -and $null -ne $cpuGen -and $chipGen -lt $cpuGen -and $cs -eq $chipGen -and $cs -lt $ms)
 
     if ($cw -lt $mw) {
       if ($onChip) {
-        Add-Result $cat $item $S_WARN ("SSD가 x{0}을 지원하는데 x{1}로만 연결되어 있습니다. 칩셋 쪽 슬롯(PCIe {2}.0)에 꽂혀 있는 것으로 보입니다. {3}.{4}" -f $mw, $cw, $chipGen, $found, $shareNote) ('칩셋 쪽 아래 슬롯은 기본값이 x2일 수 있습니다. BIOS에 이 슬롯의 대역폭을 x4로 바꾸는 설정(예: ASUS는 PCIEX16_3 Bandwidth)이 있는 보드도 있는데, 바꾸면 작은 x1 슬롯 일부가 꺼질 수 있으니 메인보드 설명서를 확인하세요. 게임 로딩 체감 차이는 대부분 크지 않습니다.' + $BiosTail)
+        Add-Result $cat $item $S_WARN ((Txt "SSD가 x{0}을 지원하는데 x{1}로만 연결되어 있습니다. 칩셋 쪽 슬롯(PCIe {2}.0)에 꽂혀 있는 것으로 보입니다. {3}.{4}" "The SSD supports x{0} but is connected at only x{1}. It seems to be in a chipset-side slot (PCIe {2}.0). {3}.{4}") -f $mw, $cw, $chipGen, $found, $shareNote) ((Txt '칩셋 쪽 아래 슬롯은 기본값이 x2일 수 있습니다. BIOS에 이 슬롯의 대역폭을 x4로 바꾸는 설정(예: ASUS는 PCIEX16_3 Bandwidth)이 있는 보드도 있는데, 바꾸면 작은 x1 슬롯 일부가 꺼질 수 있으니 메인보드 설명서를 확인하세요. 게임 로딩 체감 차이는 대부분 크지 않습니다.' 'Chipset-side lower slots may default to x2. Some boards have a BIOS setting to change this slot to x4 (e.g. PCIEX16_3 Bandwidth on ASUS), but that may turn off some small x1 slots, so check the motherboard manual. The difference in game loading is usually small.') + $BiosTail)
       } else {
-        Add-Result $cat $item $S_WARN ("SSD가 최대 x{0}을 지원하는데 x{1}로만 연결되어 있습니다. {2}.{3}" -f $mw, $cw, $found, $shareNote) '이 M.2 슬롯(또는 연장 보드를 꽂은 슬롯)이 설계상 레인이 적을 수 있습니다. 다른 M.2 슬롯(보통 CPU와 가까운 첫 번째 슬롯)이 비어 있다면 옮겼을 때 최대 속도가 나올 수 있습니다. 메인보드 설명서를 확인하세요.'
+        Add-Result $cat $item $S_WARN ((Txt "SSD가 최대 x{0}을 지원하는데 x{1}로만 연결되어 있습니다. {2}.{3}" "The SSD supports up to x{0} but is connected at only x{1}. {2}.{3}") -f $mw, $cw, $found, $shareNote) (Txt '이 M.2 슬롯(또는 연장 보드를 꽂은 슬롯)이 설계상 레인이 적을 수 있습니다. 다른 M.2 슬롯(보통 CPU와 가까운 첫 번째 슬롯)이 비어 있다면 옮겼을 때 최대 속도가 나올 수 있습니다. 메인보드 설명서를 확인하세요.' 'This M.2 slot (or the slot with the adapter) may have fewer lanes by design. If another M.2 slot (usually the first one near the CPU) is free, moving the SSD there may give full speed. Check the motherboard manual.')
       }
     } elseif ($cs -gt 0 -and $ms -gt 0 -and $cs -lt $ms) {
       if ($null -ne $cpuGen -and $cs -ge $cpuGen) {
-        Add-Result $cat $item $S_INFO ("메인보드 한계(정상): 이 PC는 PCIe {0}.0까지라 {1}.0 SSD도 {0}.0으로 동작합니다. {2}.{3}" -f $cpuGen, $ms, $found, $shareNote) ''
+        Add-Result $cat $item $S_INFO ((Txt "메인보드 한계(정상): 이 PC는 PCIe {0}.0까지라 {1}.0 SSD도 {0}.0으로 동작합니다. {2}.{3}" "Motherboard limit (normal): this PC supports up to PCIe {0}.0, so the {1}.0 SSD also runs at {0}.0. {2}.{3}") -f $cpuGen, $ms, $found, $shareNote) ''
       } elseif ($onChip) {
-        Add-Result $cat $item $S_INFO ("칩셋 쪽 슬롯(PCIe {0}.0)에 연결되어 있습니다. {1}.{2}" -f $chipGen, $found, $shareNote) ("칩셋 쪽 슬롯은 PCIe {0}.0까지라 SSD가 최대 속도를 내지 못합니다. 그래픽카드 x16을 지키려고 일부러 이 슬롯에 꽂은 것이라면 정상적인 선택입니다. 게임 로딩 체감 차이는 대부분 크지 않습니다." -f $chipGen)
+        Add-Result $cat $item $S_INFO ((Txt "칩셋 쪽 슬롯(PCIe {0}.0)에 연결되어 있습니다. {1}.{2}" "Connected to a chipset-side slot (PCIe {0}.0). {1}.{2}") -f $chipGen, $found, $shareNote) ((Txt "칩셋 쪽 슬롯은 PCIe {0}.0까지라 SSD가 최대 속도를 내지 못합니다. 그래픽카드 x16을 지키려고 일부러 이 슬롯에 꽂은 것이라면 정상적인 선택입니다. 게임 로딩 체감 차이는 대부분 크지 않습니다." "Chipset-side slots go up to PCIe {0}.0, so the SSD cannot reach its top speed. If you put it in this slot on purpose to keep the graphics card at x16, that is a sensible choice. The difference in game loading is usually small.") -f $chipGen)
       } else {
-        Add-Result $cat $item $S_WARN ("SSD는 PCIe {0}.0을 지원하지만 {1}.0으로 연결되어 있습니다. {2}.{3}" -f $ms, $cs, $found, $shareNote) '이 M.2 슬롯이나 메인보드가 낮은 세대만 지원할 수 있습니다. 일상 사용 체감 차이는 크지 않지만, 더 빠른 세대를 지원하는 M.2 슬롯이 있다면 옮겨 보세요.'
+        Add-Result $cat $item $S_WARN ((Txt "SSD는 PCIe {0}.0을 지원하지만 {1}.0으로 연결되어 있습니다. {2}.{3}" "The SSD supports PCIe {0}.0 but is connected at {1}.0. {2}.{3}") -f $ms, $cs, $found, $shareNote) (Txt '이 M.2 슬롯이나 메인보드가 낮은 세대만 지원할 수 있습니다. 일상 사용 체감 차이는 크지 않지만, 더 빠른 세대를 지원하는 M.2 슬롯이 있다면 옮겨 보세요.' 'This M.2 slot or the motherboard may support only an older generation. The difference in daily use is small, but if there is an M.2 slot that supports a faster generation, try moving it there.')
       }
     } else {
-      Add-Result $cat $item $S_OK ("최대 속도로 연결됨. " + $found + '.' + $shareNote) ''
+      Add-Result $cat $item $S_OK ((Txt "최대 속도로 연결됨. " "Connected at full speed. ") + $found + '.' + $shareNote) ''
     }
   }
 
@@ -1721,8 +1828,8 @@ function Invoke-StorageCheck {
     $pct    = [math]::Round(100.0 * [double]$v.FreeSpace / [double]$v.Size)
     $freeGB = [math]::Round([double]$v.FreeSpace / 1GB)
     $item   = ("여유 공간 {0}" -f $v.DeviceID)
-    $found  = ("{0}GB 남음 (전체의 {1}%)" -f $freeGB, $pct)
-    $adv    = '여유 공간이 너무 적으면 SSD가 느려지고 윈도우 업데이트도 실패할 수 있습니다. 안 쓰는 게임·파일을 지우거나 [설정 → 시스템 → 저장소 → 임시 파일]을 정리하세요.'
+    $found  = ((Txt "{0}GB 남음 (전체의 {1}%)" "{0}GB free ({1}% of total)") -f $freeGB, $pct)
+    $adv    = (Txt '여유 공간이 너무 적으면 SSD가 느려지고 윈도우 업데이트도 실패할 수 있습니다. 안 쓰는 게임·파일을 지우거나 [설정 → 시스템 → 저장소 → 임시 파일]을 정리하세요.' 'If free space is too low, the SSD slows down and Windows updates can fail. Delete unused games and files, or clean up [Settings → System → Storage → Temporary files].')
     if ($freeGB -lt 10 -or ($pct -lt 10 -and $freeGB -lt 100)) {
       Add-Result $cat $item $S_BAD $found $adv
     } elseif ($pct -lt 15 -and $freeGB -lt 150) {
@@ -1733,7 +1840,7 @@ function Invoke-StorageCheck {
   }
 
   # --- 스팀 게임 위치 ---
-  try { Invoke-SteamCheck $cat } catch { Add-Raw '스팀 확인 오류' $_.Exception.Message }
+  try { Invoke-SteamCheck $cat } catch { Add-Raw (Txt '스팀 확인 오류' 'Steam check error') $_.Exception.Message }
 
   # --- TRIM ---
   if ($hasSsd) {
@@ -1744,24 +1851,24 @@ function Invoke-StorageCheck {
       if ($fs -match 'NTFS\s+DisableDeleteNotify\s*=\s*(\d)') { $val = [int]$Matches[1] }
       elseif ($fs -match 'DisableDeleteNotify\s*=\s*(\d)') { $val = [int]$Matches[1] }
       if ($val -eq 0) {
-        Add-Result $cat 'SSD TRIM' $S_OK '켜짐 (SSD 속도·수명 유지 기능이 정상 동작 중)' ''
+        Add-Result $cat 'SSD TRIM' $S_OK (Txt '켜짐 (SSD 속도·수명 유지 기능이 정상 동작 중)' 'On (the feature that keeps SSD speed and life is working)') ''
       } elseif ($val -eq 1) {
-        Add-Result $cat 'SSD TRIM' $S_BAD '꺼짐' "SSD 속도를 유지해 주는 TRIM 기능이 꺼져 있습니다. 점검 뒤에 뜨는 고치기 창에서 켤 수 있습니다(관리자 권한 명령 프롬프트에서 'fsutil behavior set DisableDeleteNotify 0' 을 실행해도 됩니다)."
-        Add-Fix -Id 'trim-on' -Category $cat -Title 'SSD TRIM 켜기' -From '꺼짐' -To '켜짐 (윈도우 기본값)' -Kind 'Trim' -Params @{} -Note 'SSD 속도·수명을 유지해 주는 TRIM 기능을 윈도우 기본값(켜짐)으로 되돌립니다.' -Safe -NeedAdmin -System
+        Add-Result $cat 'SSD TRIM' $S_BAD (Txt '꺼짐' 'Off') (Txt "SSD 속도를 유지해 주는 TRIM 기능이 꺼져 있습니다. 점검 뒤에 뜨는 고치기 창에서 켤 수 있습니다(관리자 권한 명령 프롬프트에서 'fsutil behavior set DisableDeleteNotify 0' 을 실행해도 됩니다)." "TRIM, which keeps the SSD fast, is turned off. You can turn it on in the fix window after the check (or run 'fsutil behavior set DisableDeleteNotify 0' in an administrator command prompt).")
+        Add-Fix -Id 'trim-on' -Category $cat -Title (Txt 'SSD TRIM 켜기' 'Turn on SSD TRIM') -From (Txt '꺼짐' 'Off') -To (Txt '켜짐 (윈도우 기본값)' 'On (Windows default)') -Kind 'Trim' -Params @{} -Note (Txt 'SSD 속도·수명을 유지해 주는 TRIM 기능을 윈도우 기본값(켜짐)으로 되돌립니다.' 'Restores TRIM, which keeps the SSD fast and healthy, to the Windows default (on).') -Safe -NeedAdmin -System
       } elseif (-not $IsAdmin) {
-        Add-Result $cat 'SSD TRIM' $S_NA '관리자 권한이 있어야 확인할 수 있습니다.' ''
+        Add-Result $cat 'SSD TRIM' $S_NA (Txt '관리자 권한이 있어야 확인할 수 있습니다.' 'Needs administrator rights to check.') ''
       } else {
-        Add-Result $cat 'SSD TRIM' $S_NA '확인하지 못했습니다.' ''
+        Add-Result $cat 'SSD TRIM' $S_NA (Txt '확인하지 못했습니다.' 'Could not check.') ''
       }
     } catch { }
 
     try {
       $t = Get-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag' -ErrorAction Stop
       if ([string]$t.State -eq 'Disabled') {
-        Add-Result $cat '드라이브 최적화 예약' $S_WARN '꺼져 있습니다.' "SSD에서는 이 예약 작업이 조각 모음이 아니라 TRIM(정리)을 해 주므로 켜 두는 게 좋습니다. 고치기 창에서 켜거나, 시작 메뉴에서 '드라이브 조각 모음 및 최적화'를 열고 [설정 변경]에서 '예약 실행'을 켜세요."
-        Add-Fix -Id 'defrag-schedule' -Category $cat -Title '드라이브 최적화 예약 켜기' -From '꺼짐' -To '켜짐 (윈도우 기본값)' -Kind 'Task' -Params @{ TaskPath = '\Microsoft\Windows\Defrag\'; TaskName = 'ScheduledDefrag' } -Note 'SSD는 TRIM 정리를, HDD는 조각 모음을 주기적으로 해 주는 윈도우 기본 예약 작업을 다시 켭니다.' -Safe -NeedAdmin -System
+        Add-Result $cat '드라이브 최적화 예약' $S_WARN (Txt '꺼져 있습니다.' 'Turned off.') (Txt "SSD에서는 이 예약 작업이 조각 모음이 아니라 TRIM(정리)을 해 주므로 켜 두는 게 좋습니다. 고치기 창에서 켜거나, 시작 메뉴에서 '드라이브 조각 모음 및 최적화'를 열고 [설정 변경]에서 '예약 실행'을 켜세요." "On an SSD this scheduled task runs TRIM (cleanup), not defragmentation, so it is best left on. Turn it on in the fix window, or open 'Defragment and Optimize Drives' from the Start menu and turn on 'Run on a schedule' in [Change settings].")
+        Add-Fix -Id 'defrag-schedule' -Category $cat -Title (Txt '드라이브 최적화 예약 켜기' 'Turn on scheduled drive optimization') -From (Txt '꺼짐' 'Off') -To (Txt '켜짐 (윈도우 기본값)' 'On (Windows default)') -Kind 'Task' -Params @{ TaskPath = '\Microsoft\Windows\Defrag\'; TaskName = 'ScheduledDefrag' } -Note (Txt 'SSD는 TRIM 정리를, HDD는 조각 모음을 주기적으로 해 주는 윈도우 기본 예약 작업을 다시 켭니다.' 'Turns the default Windows scheduled task back on; it runs TRIM on SSDs and defragmentation on HDDs regularly.') -Safe -NeedAdmin -System
       } else {
-        Add-Result $cat '드라이브 최적화 예약' $S_OK '켜짐 (SSD에는 조각 모음 대신 TRIM을 해 줍니다. 끄지 않는 게 좋습니다.)' ''
+        Add-Result $cat '드라이브 최적화 예약' $S_OK (Txt '켜짐 (SSD에는 조각 모음 대신 TRIM을 해 줍니다. 끄지 않는 게 좋습니다.)' 'On (runs TRIM instead of defragmentation on SSDs; best left on)') ''
       }
     } catch { }
   }
@@ -1797,31 +1904,37 @@ function Invoke-PowerGameCheck {
       '961cc777-2547-4f9d-8174-7d86181b8a7a' { $overlay = '효율 우선' }
       default { $overlay = '균형' }
     }
-    Add-Raw '전원 모드 오버레이' ("AC={0} DC={1}" -f $pk.ActiveOverlayAcPowerScheme, $pk.ActiveOverlayDcPowerScheme)
+    Add-Raw (Txt '전원 모드 오버레이' 'Power mode overlay') ("AC={0} DC={1}" -f $pk.ActiveOverlayAcPowerScheme, $pk.ActiveOverlayDcPowerScheme)
   } catch { }
 
   $planName = $pname
+  # 영어 화면: 윈도우 기본 전원 관리 옵션은 영어 이름으로 (직접 만든 옵션은 이름 그대로)
+  if ($script:UiLang -eq 'en' -and $pname -match '[가-힣]') {
+    switch ($kind) { 'balanced' { $planName = 'Balanced' } 'high' { $planName = 'High performance' } 'ultimate' { $planName = 'Ultimate Performance' } 'saver' { $planName = 'Power saver' } }
+    # 복사해서 만든 옵션도 이름이 윈도우 기본 이름 그대로면 영어로
+    switch ($pname.Trim()) { '균형 조정' { $planName = 'Balanced' } '고성능' { $planName = 'High performance' } '최고의 성능' { $planName = 'Ultimate Performance' } '절전' { $planName = 'Power saver' } }
+  }
   if (-not $planName) { $planName = $guid }
   $found = [string]$planName
-  if ($overlay -and $kind -eq 'balanced') { $found += (", 전원 모드: {0}" -f $overlay) }
+  if ($overlay -and $kind -eq 'balanced') { $found += ((Txt ", 전원 모드: {0}" ", power mode: {0}") -f (Tk $overlay)) }
   $item = '전원 관리 옵션'
 
   if (-not $guid) {
-    Add-Result $cat $item $S_NA '전원 관리 옵션을 읽지 못했습니다.' ''
+    Add-Result $cat $item $S_NA (Txt '전원 관리 옵션을 읽지 못했습니다.' 'Could not read the power plan.') ''
   } elseif ($IsLaptop) {
-    if ($OnAC) { $found += ' (전원 어댑터 연결 중)' } else { $found += ' (배터리 사용 중)' }
-    Add-Result $cat $item $S_INFO $found '게임할 때는 전원 어댑터를 꽂고 [설정 → 시스템 → 전원]에서 전원 모드를 "최고 성능"으로 두면 좋습니다. 배터리로 쓸 때는 절약 설정이 정상입니다.'
+    if ($OnAC) { $found += (Txt ' (전원 어댑터 연결 중)' ' (on AC power)') } else { $found += (Txt ' (배터리 사용 중)' ' (on battery)') }
+    Add-Result $cat $item $S_INFO $found (Txt '게임할 때는 전원 어댑터를 꽂고 [설정 → 시스템 → 전원]에서 전원 모드를 "최고 성능"으로 두면 좋습니다. 배터리로 쓸 때는 절약 설정이 정상입니다.' 'For gaming, plug in the power adapter and set the power mode to "Best performance" in [Settings → System → Power]. Power-saving settings are normal on battery.')
   } elseif ($kind -eq 'saver') {
-    Add-Result $cat $item $S_BAD ($found + '. 절전 모드라 성능이 제한됩니다.') '제어판 → 전원 옵션에서 "균형 조정"으로 바꾸세요. 고치기 창에서 바로 바꿀 수도 있습니다.'
-    Add-Fix -Id 'power-balanced' -Category $cat -Title "전원 관리 옵션을 '균형 조정'으로" -From $planName -To '균형 조정 (윈도우 기본값)' -Kind 'PowerPlan' -Params @{ Guid = $PowerGuidBalanced } -Note '절전 모드는 CPU 성능을 제한합니다. 윈도우 기본값인 균형 조정으로 바꿉니다. 균형 조정도 게임할 때는 성능을 충분히 냅니다.' -Safe -System
+    Add-Result $cat $item $S_BAD ($found + (Txt '. 절전 모드라 성능이 제한됩니다.' '. Power saver limits performance.')) (Txt '제어판 → 전원 옵션에서 "균형 조정"으로 바꾸세요. 고치기 창에서 바로 바꿀 수도 있습니다.' 'Change it to "Balanced" in Control Panel → Power Options. You can also change it right away in the fix window.')
+    Add-Fix -Id 'power-balanced' -Category $cat -Title (Txt "전원 관리 옵션을 '균형 조정'으로" "Set the power plan to 'Balanced'") -From $planName -To (Txt '균형 조정 (윈도우 기본값)' 'Balanced (Windows default)') -Kind 'PowerPlan' -Params @{ Guid = $PowerGuidBalanced } -Note (Txt '절전 모드는 CPU 성능을 제한합니다. 윈도우 기본값인 균형 조정으로 바꿉니다. 균형 조정도 게임할 때는 성능을 충분히 냅니다.' 'Power saver limits CPU performance. Changes it to Balanced, the Windows default. Balanced gives full performance when gaming.') -Safe -System
   } elseif ($IsDualCcdX3D -and ($kind -eq 'high' -or $kind -eq 'ultimate')) {
-    Add-Result $cat $item $S_WARN ($found + (". 이 CPU({0})는 AMD가 '균형 조정'을 권장합니다." -f $CpuName)) "고성능 계열 전원 옵션은 게임을 3D V-캐시가 있는 코어로 몰아주는 기능(코어 파킹)을 방해할 수 있습니다. 제어판 → 전원 옵션에서 '균형 조정'으로 바꾸고, AMD 칩셋 드라이버가 최신인지 확인하세요."
-    Add-Fix -Id 'power-balanced' -Category $cat -Title "전원 관리 옵션을 '균형 조정'으로" -From $planName -To '균형 조정' -Kind 'PowerPlan' -Params @{ Guid = $PowerGuidBalanced } -Note ("이 CPU({0})는 AMD가 '균형 조정'을 권장합니다. 일부러 고성능을 고른 것이라면 그대로 두셔도 됩니다." -f $CpuName) -System
+    Add-Result $cat $item $S_WARN ($found + ((Txt ". 이 CPU({0})는 AMD가 '균형 조정'을 권장합니다." ". AMD recommends 'Balanced' for this CPU ({0}).") -f $CpuName)) (Txt "고성능 계열 전원 옵션은 게임을 3D V-캐시가 있는 코어로 몰아주는 기능(코어 파킹)을 방해할 수 있습니다. 제어판 → 전원 옵션에서 '균형 조정'으로 바꾸고, AMD 칩셋 드라이버가 최신인지 확인하세요." "High-performance power plans can interfere with the feature that steers games to the cores with 3D V-Cache (core parking). Change it to 'Balanced' in Control Panel → Power Options, and make sure the AMD chipset driver is up to date.")
+    Add-Fix -Id 'power-balanced' -Category $cat -Title (Txt "전원 관리 옵션을 '균형 조정'으로" "Set the power plan to 'Balanced'") -From $planName -To (Txt '균형 조정' 'Balanced') -Kind 'PowerPlan' -Params @{ Guid = $PowerGuidBalanced } -Note ((Txt "이 CPU({0})는 AMD가 '균형 조정'을 권장합니다. 일부러 고성능을 고른 것이라면 그대로 두셔도 됩니다." "AMD recommends 'Balanced' for this CPU ({0}). If you chose high performance on purpose, you can leave it.") -f $CpuName) -System
   } elseif ($kind -eq 'balanced' -and $overlay -eq '효율 우선') {
-    Add-Result $cat $item $S_WARN ($found + '. 효율 우선이라 성능이 조금 제한될 수 있습니다.') '[설정 → 시스템 → 전원]에서 전원 모드를 "균형" 또는 "최고 성능"으로 바꾸세요.'
+    Add-Result $cat $item $S_WARN ($found + (Txt '. 효율 우선이라 성능이 조금 제한될 수 있습니다.' '. "Best power efficiency" mode may limit performance a little.')) (Txt '[설정 → 시스템 → 전원]에서 전원 모드를 "균형" 또는 "최고 성능"으로 바꾸세요.' 'Change the power mode to "Balanced" or "Best performance" in [Settings → System → Power].')
   } elseif ($kind -eq 'balanced') {
-    $msg = $found + '. 대부분의 데스크톱에 충분한 설정입니다.'
-    if ($IsDualCcdX3D) { $msg = $found + '. 이 CPU에 권장되는 설정입니다.' }
+    $msg = $found + (Txt '. 대부분의 데스크톱에 충분한 설정입니다.' '. This is enough for most desktops.')
+    if ($IsDualCcdX3D) { $msg = $found + (Txt '. 이 CPU에 권장되는 설정입니다.' '. This is the recommended setting for this CPU.') }
     Add-Result $cat $item $S_OK $msg ''
   } else {
     Add-Result $cat $item $S_OK $found ''
@@ -1831,66 +1944,66 @@ function Invoke-PowerGameCheck {
   $gm = $null
   try { $gm = (Get-ItemProperty 'HKCU:\Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled' -ErrorAction Stop).AutoGameModeEnabled } catch { }
   if ($null -eq $gm) {
-    Add-Result $cat '게임 모드' $S_OK '켜짐 (기본값)' ''
+    Add-Result $cat '게임 모드' $S_OK (Txt '켜짐 (기본값)' 'On (default)') ''
   } elseif ([int]$gm -eq 1) {
-    Add-Result $cat '게임 모드' $S_OK '켜짐' ''
+    Add-Result $cat '게임 모드' $S_OK (Txt '켜짐' 'On') ''
   } else {
-    Add-Result $cat '게임 모드' $S_WARN '꺼짐' '[설정 → 게임 → 게임 모드]에서 켤 수 있습니다. 게임 중 윈도우 업데이트 같은 백그라운드 작업을 줄여 줍니다.'
-    Add-Fix -Id 'gamemode-on' -Category $cat -Title '게임 모드 켜기' -From '꺼짐' -To '켜짐 (윈도우 기본값)' -Kind 'Reg' -Params @{ Ops = @(@{ Path = 'HKCU:\Software\Microsoft\GameBar'; Name = 'AutoGameModeEnabled'; Type = 'DWord'; Value = 1 }) } -Note '게임 중에 윈도우 업데이트 같은 백그라운드 작업을 줄여 주는 윈도우 기본 기능을 다시 켭니다.' -Safe -UsesHkcu
+    Add-Result $cat '게임 모드' $S_WARN (Txt '꺼짐' 'Off') (Txt '[설정 → 게임 → 게임 모드]에서 켤 수 있습니다. 게임 중 윈도우 업데이트 같은 백그라운드 작업을 줄여 줍니다.' 'You can turn it on in [Settings → Gaming → Game Mode]. It reduces background work such as Windows Update during games.')
+    Add-Fix -Id 'gamemode-on' -Category $cat -Title (Txt '게임 모드 켜기' 'Turn on Game Mode') -From (Txt '꺼짐' 'Off') -To (Txt '켜짐 (윈도우 기본값)' 'On (Windows default)') -Kind 'Reg' -Params @{ Ops = @(@{ Path = 'HKCU:\Software\Microsoft\GameBar'; Name = 'AutoGameModeEnabled'; Type = 'DWord'; Value = 1 }) } -Note (Txt '게임 중에 윈도우 업데이트 같은 백그라운드 작업을 줄여 주는 윈도우 기본 기능을 다시 켭니다.' 'Turns the default Windows feature back on that reduces background work such as Windows Update during games.') -Safe -UsesHkcu
   }
 
   # --- Xbox 백그라운드 녹화 ---
   $hist = $null
   try { $hist = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -Name 'HistoricalCaptureEnabled' -ErrorAction Stop).HistoricalCaptureEnabled } catch { }
   if ($null -ne $hist -and [int]$hist -eq 1) {
-    Add-Result $cat 'Xbox 백그라운드 녹화' $S_WARN '켜짐 (게임 중 항상 화면을 녹화해 두는 기능)' "녹화 기능을 쓰지 않는다면 끄는 게 좋습니다. 게임 중 계속 녹화하느라 성능이 조금 떨어질 수 있습니다. [설정 → 게임 → 캡처]에서 '발생한 상황 녹화'(Record what happened)를 끄세요."
-    Add-Fix -Id 'xbox-history-off' -Category $cat -Title 'Xbox 백그라운드 녹화 끄기' -From '켜짐' -To '꺼짐' -Kind 'Reg' -Params @{ Ops = @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR'; Name = 'HistoricalCaptureEnabled'; Type = 'DWord'; Value = 0 }) } -Note '게임 중 항상 화면을 녹화해 두는 기능(발생한 상황 녹화)을 끕니다. 게임 장면을 자주 클립으로 저장한다면 고르지 마세요. 직접 녹화(Win+Alt+R)는 그대로 쓸 수 있습니다.' -UsesHkcu
+    Add-Result $cat 'Xbox 백그라운드 녹화' $S_WARN (Txt '켜짐 (게임 중 항상 화면을 녹화해 두는 기능)' 'On (always records the screen in the background during games)') (Txt "녹화 기능을 쓰지 않는다면 끄는 게 좋습니다. 게임 중 계속 녹화하느라 성능이 조금 떨어질 수 있습니다. [설정 → 게임 → 캡처]에서 '발생한 상황 녹화'(Record what happened)를 끄세요." "If you do not use recording, it is better to turn it off. Constant recording during games can lower performance a little. Turn off 'Record what happened' in [Settings → Gaming → Captures].")
+    Add-Fix -Id 'xbox-history-off' -Category $cat -Title (Txt 'Xbox 백그라운드 녹화 끄기' 'Turn off Xbox background recording') -From (Txt '켜짐' 'On') -To (Txt '꺼짐' 'Off') -Kind 'Reg' -Params @{ Ops = @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR'; Name = 'HistoricalCaptureEnabled'; Type = 'DWord'; Value = 0 }) } -Note (Txt '게임 중 항상 화면을 녹화해 두는 기능(발생한 상황 녹화)을 끕니다. 게임 장면을 자주 클립으로 저장한다면 고르지 마세요. 직접 녹화(Win+Alt+R)는 그대로 쓸 수 있습니다.' 'Turns off the feature that always records the screen during games (Record what happened). Do not choose this if you often save game clips. Manual recording (Win+Alt+R) still works.') -UsesHkcu
   } else {
-    Add-Result $cat 'Xbox 백그라운드 녹화' $S_OK '꺼짐' ''
+    Add-Result $cat 'Xbox 백그라운드 녹화' $S_OK (Txt '꺼짐' 'Off') ''
   }
 
   # --- 하드웨어 가속 GPU 예약(HAGS) ---
   $hags = $null
   try { $hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'HwSchMode' -ErrorAction Stop).HwSchMode } catch { }
   $isRtx4050 = @($GpuNames | Where-Object { Test-NvGamingRtx ([string]$_) '45' }).Count -gt 0
-  $hagsAdv = '[설정 → 시스템 → 디스플레이 → 그래픽]의 고급(기본) 그래픽 설정에서 "하드웨어 가속 GPU 예약"을 켤 수 있고, 재부팅해야 적용됩니다.'
+  $hagsAdv = (Txt '[설정 → 시스템 → 디스플레이 → 그래픽]의 고급(기본) 그래픽 설정에서 "하드웨어 가속 GPU 예약"을 켤 수 있고, 재부팅해야 적용됩니다.' 'You can turn on "Hardware-accelerated GPU scheduling" under the advanced (default) graphics settings in [Settings → System → Display → Graphics]; it applies after a restart.')
   if ($null -ne $hags -and [int]$hags -eq 2) {
-    Add-Result $cat '하드웨어 가속 GPU 예약(HAGS)' $S_OK '켜짐' ''
+    Add-Result $cat '하드웨어 가속 GPU 예약(HAGS)' $S_OK (Txt '켜짐' 'On') ''
   } elseif ($null -ne $hags -and [int]$hags -eq 1) {
-    $hagsNote = '그래픽카드가 화면 작업 순서를 직접 관리하게 하는 윈도우 기능을 켭니다. PC를 다시 시작해야 적용되고, 드물게 특정 게임·프로그램에서 끊김이 생기면 되돌리세요.'
-    if ($isRtx4050) { $hagsNote = 'RTX 40·50 시리즈의 DLSS 프레임 생성을 쓰려면 필요합니다. ' + $hagsNote }
-    Add-Fix -Id 'hags-on' -Category $cat -Title '하드웨어 가속 GPU 예약(HAGS) 켜기' -From '꺼짐' -To '켜짐' -Kind 'Reg' -Params @{ Ops = @(@{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'; Name = 'HwSchMode'; Type = 'DWord'; Value = 2 }) } -Note $hagsNote -Reboot -NeedAdmin -System
+    $hagsNote = (Txt '그래픽카드가 화면 작업 순서를 직접 관리하게 하는 윈도우 기능을 켭니다. PC를 다시 시작해야 적용되고, 드물게 특정 게임·프로그램에서 끊김이 생기면 되돌리세요.' 'Turns on the Windows feature that lets the graphics card manage its own work queue. It applies after a restart; undo it if a specific game or program starts to stutter (rare).')
+    if ($isRtx4050) { $hagsNote = (Txt 'RTX 40·50 시리즈의 DLSS 프레임 생성을 쓰려면 필요합니다. ' 'Needed for DLSS Frame Generation on RTX 40/50 series. ') + $hagsNote }
+    Add-Fix -Id 'hags-on' -Category $cat -Title (Txt '하드웨어 가속 GPU 예약(HAGS) 켜기' 'Turn on Hardware-accelerated GPU scheduling (HAGS)') -From (Txt '꺼짐' 'Off') -To (Txt '켜짐' 'On') -Kind 'Reg' -Params @{ Ops = @(@{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'; Name = 'HwSchMode'; Type = 'DWord'; Value = 2 }) } -Note $hagsNote -Reboot -NeedAdmin -System
     if ($isRtx4050) {
-      Add-Result $cat '하드웨어 가속 GPU 예약(HAGS)' $S_WARN '꺼짐' ('RTX 40·50 시리즈의 DLSS 프레임 생성을 쓰려면 켜야 합니다. ' + $hagsAdv)
+      Add-Result $cat '하드웨어 가속 GPU 예약(HAGS)' $S_WARN (Txt '꺼짐' 'Off') ((Txt 'RTX 40·50 시리즈의 DLSS 프레임 생성을 쓰려면 켜야 합니다. ' 'Must be on to use DLSS Frame Generation on RTX 40/50 series. ') + $hagsAdv)
     } else {
-      Add-Result $cat '하드웨어 가속 GPU 예약(HAGS)' $S_INFO '꺼짐' ('대부분의 게임에서 체감 차이는 작습니다. ' + $hagsAdv)
+      Add-Result $cat '하드웨어 가속 GPU 예약(HAGS)' $S_INFO (Txt '꺼짐' 'Off') ((Txt '대부분의 게임에서 체감 차이는 작습니다. ' 'In most games the difference is small. ') + $hagsAdv)
     }
   } else {
-    Add-Result $cat '하드웨어 가속 GPU 예약(HAGS)' $S_INFO '기본값 (윈도우와 그래픽 드라이버가 결정)' ''
+    Add-Result $cat '하드웨어 가속 GPU 예약(HAGS)' $S_INFO (Txt '기본값 (윈도우와 그래픽 드라이버가 결정)' 'Default (decided by Windows and the graphics driver)') ''
   }
 
   # --- 창 모드 게임 최적화 / 가변 주사율 (윈도우 11 22H2 이상) ---
   if ($WinBuild -ge 22621) {
     $dx = Get-DxUserSettings
-    Add-Raw '그래픽 설정(DirectX)' ("Exists={0} Value={1}" -f $dx.Exists, $dx.Raw)
+    Add-Raw (Txt '그래픽 설정(DirectX)' 'Graphics settings (DirectX)') ("Exists={0} Value={1}" -f $dx.Exists, $dx.Raw)
     $swap = [string]$dx.Map['SwapEffectUpgradeEnable']
     $item = '창 모드 게임 최적화'
     if ($swap -eq '1') {
-      Add-Result $cat $item $S_OK '켜짐' ''
+      Add-Result $cat $item $S_OK (Txt '켜짐' 'On') ''
     } else {
-      if ($swap -eq '0') { $cur = '꺼짐' } else { $cur = '기본값(꺼짐)' }
-      Add-Result $cat $item $S_INFO $cur '창 모드·테두리 없는 창 모드로 하는 게임(DirectX 10·11)의 입력 지연을 줄이고 자동 HDR·가변 주사율을 쓸 수 있게 해 주는 윈도우 11 기능입니다. [설정 → 시스템 → 디스플레이 → 그래픽 → 고급(기본) 그래픽 설정]에서 켤 수 있고, 고치기 창에서도 켤 수 있습니다.'
-      Add-Fix -Id 'dx-windowed-on' -Category $cat -Title '창 모드 게임 최적화 켜기' -From $cur -To '켜짐' -Kind 'DxPref' -Params @{ Key = 'SwapEffectUpgradeEnable'; Value = '1' } -Note '창 모드·테두리 없는 창 모드 게임의 입력 지연을 줄여 주는 윈도우 11 공식 기능입니다. 게임을 다시 켜면 적용되고, 특정 게임에서 화면 문제가 생기면 되돌리세요.' -UsesHkcu
+      if ($swap -eq '0') { $cur = (Txt '꺼짐' 'Off') } else { $cur = (Txt '기본값(꺼짐)' 'Default (off)') }
+      Add-Result $cat $item $S_INFO $cur (Txt '창 모드·테두리 없는 창 모드로 하는 게임(DirectX 10·11)의 입력 지연을 줄이고 자동 HDR·가변 주사율을 쓸 수 있게 해 주는 윈도우 11 기능입니다. [설정 → 시스템 → 디스플레이 → 그래픽 → 고급(기본) 그래픽 설정]에서 켤 수 있고, 고치기 창에서도 켤 수 있습니다.' 'A Windows 11 feature that reduces input lag in games played in windowed or borderless mode (DirectX 10/11) and enables Auto HDR and variable refresh rate. You can turn it on in [Settings → System → Display → Graphics → Advanced (default) graphics settings], or in the fix window.')
+      Add-Fix -Id 'dx-windowed-on' -Category $cat -Title (Txt '창 모드 게임 최적화 켜기' 'Turn on Optimizations for windowed games') -From $cur -To (Txt '켜짐' 'On') -Kind 'DxPref' -Params @{ Key = 'SwapEffectUpgradeEnable'; Value = '1' } -Note (Txt '창 모드·테두리 없는 창 모드 게임의 입력 지연을 줄여 주는 윈도우 11 공식 기능입니다. 게임을 다시 켜면 적용되고, 특정 게임에서 화면 문제가 생기면 되돌리세요.' 'An official Windows 11 feature that reduces input lag in windowed and borderless games. It applies when you restart the game; undo it if a game shows display problems.') -UsesHkcu
     }
     if ($MaxMonitorHz -gt 75) {
       $vrr = [string]$dx.Map['VRROptimizeEnable']
       $item = '가변 주사율(VRR) 최적화'
       if ($vrr -eq '1') {
-        Add-Result $cat $item $S_OK '켜짐' ''
+        Add-Result $cat $item $S_OK (Txt '켜짐' 'On') ''
       } else {
-        if ($vrr -eq '0') { $cur = '꺼짐' } else { $cur = '기본값(꺼짐)' }
-        Add-Result $cat $item $S_INFO $cur 'G-SYNC·FreeSync 모니터에서, 가변 주사율을 직접 지원하지 않는 DirectX 11 게임에도 가변 주사율을 쓰게 해 주는 윈도우 기능입니다. 모니터와 그래픽카드가 가변 주사율을 지원할 때만 의미가 있습니다.'
-        Add-Fix -Id 'dx-vrr-on' -Category $cat -Title '가변 주사율(VRR) 최적화 켜기' -From $cur -To '켜짐' -Kind 'DxPref' -Params @{ Key = 'VRROptimizeEnable'; Value = '1' } -Note 'G-SYNC·FreeSync 모니터일 때만 의미가 있습니다. 게임을 다시 켜면 적용되고, 로딩 화면 등에서 화면이 깜빡이면 되돌리세요.' -UsesHkcu
+        if ($vrr -eq '0') { $cur = (Txt '꺼짐' 'Off') } else { $cur = (Txt '기본값(꺼짐)' 'Default (off)') }
+        Add-Result $cat $item $S_INFO $cur (Txt 'G-SYNC·FreeSync 모니터에서, 가변 주사율을 직접 지원하지 않는 DirectX 11 게임에도 가변 주사율을 쓰게 해 주는 윈도우 기능입니다. 모니터와 그래픽카드가 가변 주사율을 지원할 때만 의미가 있습니다.' 'A Windows feature for G-SYNC/FreeSync monitors that enables variable refresh rate even in DirectX 11 games that do not support it directly. It only matters if the monitor and graphics card support variable refresh rate.')
+        Add-Fix -Id 'dx-vrr-on' -Category $cat -Title (Txt '가변 주사율(VRR) 최적화 켜기' 'Turn on Variable refresh rate (VRR) optimization') -From $cur -To (Txt '켜짐' 'On') -Kind 'DxPref' -Params @{ Key = 'VRROptimizeEnable'; Value = '1' } -Note (Txt 'G-SYNC·FreeSync 모니터일 때만 의미가 있습니다. 게임을 다시 켜면 적용되고, 로딩 화면 등에서 화면이 깜빡이면 되돌리세요.' 'Only matters for G-SYNC/FreeSync monitors. It applies when you restart the game; undo it if the screen flickers on loading screens etc.') -UsesHkcu
       }
     }
   }
@@ -1899,9 +2012,9 @@ function Invoke-PowerGameCheck {
   $ms = $null
   try { $ms = [string](Get-ItemProperty 'HKCU:\Control Panel\Mouse' -Name 'MouseSpeed' -ErrorAction Stop).MouseSpeed } catch { }
   if ($ms -eq '1') {
-    Add-Result $cat '마우스 가속(포인터 정확도 향상)' $S_INFO '켜짐' 'FPS 게임에서는 에임을 일정하게 하려고 끄는 사람이 많습니다(취향 문제). [설정 → 블루투스 및 장치 → 마우스 → 추가 마우스 설정 → 포인터 옵션]에서 바꿀 수 있습니다.'
+    Add-Result $cat '마우스 가속(포인터 정확도 향상)' $S_INFO (Txt '켜짐' 'On') (Txt 'FPS 게임에서는 에임을 일정하게 하려고 끄는 사람이 많습니다(취향 문제). [설정 → 블루투스 및 장치 → 마우스 → 추가 마우스 설정 → 포인터 옵션]에서 바꿀 수 있습니다.' 'Many people turn it off in FPS games for consistent aim (a matter of taste). You can change it in [Settings → Bluetooth & devices → Mouse → Additional mouse settings → Pointer Options].')
   } elseif ($ms -eq '0') {
-    Add-Result $cat '마우스 가속(포인터 정확도 향상)' $S_INFO '꺼짐' ''
+    Add-Result $cat '마우스 가속(포인터 정확도 향상)' $S_INFO (Txt '꺼짐' 'Off') ''
   }
 }
 
@@ -1910,7 +2023,7 @@ function Invoke-PowerGameCheck {
 # ============================================================
 $KnownApps = @(
   @{ L = 'Armoury Crate(ASUS)';                 P = @('ArmouryCrate*', 'ArmourySocketServer', 'ArmourySwAgent', 'LightingService', 'AacAmbientLighting*') },
-  @{ L = 'iCUE(커세어)';                         P = @('iCUE*', 'Corsair.Service*', 'CorsairDeviceControlService*') },
+  @{ L = (Txt 'iCUE(커세어)' 'iCUE (Corsair)');                         P = @('iCUE*', 'Corsair.Service*', 'CorsairDeviceControlService*') },
   @{ L = 'Razer Synapse';                       P = @('Razer Synapse*', 'RazerCentral*', 'RzSynapse*') },
   @{ L = 'NZXT CAM';                            P = @('NZXT CAM*') },
   @{ L = 'MSI Center / Dragon Center';          P = @('MSI.CentralServer*', 'MSI_Central_Service*', 'MSI.Center*', 'Dragon Center*', 'MSI_Companion*') },
@@ -1923,7 +2036,7 @@ $KnownApps = @(
   @{ L = 'Overwolf';                            P = @('Overwolf*') },
   @{ L = 'MSI Afterburner / RTSS';              P = @('MSIAfterburner*', 'RTSS*', 'EncoderServer*') },
   @{ L = 'Discord';                             P = @('Discord') },
-  @{ L = 'NVIDIA 오버레이';                     P = @('NVIDIA Overlay', 'NVIDIA Share'); NotStartup = $true; Tip = 'NVIDIA 오버레이는 [시작 앱]에서 끄는 것이 아니라, NVIDIA 앱(또는 GeForce Experience) 설정에서 "게임 내 오버레이"를 끄면 꺼집니다. 녹화·인스턴트 리플레이·성능 표시를 쓰지 않는다면 꺼도 됩니다.' }
+  @{ L = (Txt 'NVIDIA 오버레이' 'NVIDIA overlay');                     P = @('NVIDIA Overlay', 'NVIDIA Share'); NotStartup = $true; Tip = (Txt 'NVIDIA 오버레이는 [시작 앱]에서 끄는 것이 아니라, NVIDIA 앱(또는 GeForce Experience) 설정에서 "게임 내 오버레이"를 끄면 꺼집니다. 녹화·인스턴트 리플레이·성능 표시를 쓰지 않는다면 꺼도 됩니다.' 'The NVIDIA overlay is not turned off in [Startup apps]; turn off "In-game overlay" in the NVIDIA app (or GeForce Experience) settings. You can turn it off if you do not use recording, instant replay or the performance overlay.') }
 )
 
 function Test-StartupApproved([string]$ApprovedKey, [string]$Name) {
@@ -2009,18 +2122,18 @@ function Invoke-BackgroundCheck {
     if ($c -ge 2) { $heavy = $true }
     if ($k.Tip) { $tips += [string]$k.Tip }
     if (-not $k.NotStartup) { $anyStartup = $true }
-    $found += ("{0}(램 약 {1}MB{2})" -f $k.L, [math]::Round($mb), $(if ($c -ge 1) { (", CPU {0}%" -f [math]::Round($c, 1)) } else { '' }))
+    $found += ((Txt "{0}(램 약 {1}MB{2})" "{0} (RAM about {1}MB{2})") -f $k.L, [math]::Round($mb), $(if ($c -ge 1) { (", CPU {0}%" -f [math]::Round($c, 1)) } else { '' }))
   }
   $appAdv = ''
-  if ($anyStartup) { $appAdv = '조명·팬·마우스 설정 등 필요한 기능을 쓰는 중이면 그대로 두세요. 쓰지 않는다면 작업 관리자(Ctrl+Shift+Esc) → [시작 앱]에서 "사용 안 함"으로 바꾸면 부팅이 빨라지고 메모리 여유가 생깁니다. ' }
+  if ($anyStartup) { $appAdv = (Txt '조명·팬·마우스 설정 등 필요한 기능을 쓰는 중이면 그대로 두세요. 쓰지 않는다면 작업 관리자(Ctrl+Shift+Esc) → [시작 앱]에서 "사용 안 함"으로 바꾸면 부팅이 빨라지고 메모리 여유가 생깁니다. ' 'If you use features like lighting, fans or mouse settings, leave it on. If not, setting it to "Disabled" in Task Manager (Ctrl+Shift+Esc) → [Startup apps] makes booting faster and frees memory. ') }
   if ($tips.Count) { $appAdv += ((@($tips | Select-Object -Unique)) -join ' ') + ' ' }
-  $appAdv += '게임 화면 위에 뜨는 오버레이(Discord·NVIDIA·Steam 등)를 여러 개 함께 켜 두면 게임에 따라 끊김이 생길 수 있습니다.'
+  $appAdv += (Txt '게임 화면 위에 뜨는 오버레이(Discord·NVIDIA·Steam 등)를 여러 개 함께 켜 두면 게임에 따라 끊김이 생길 수 있습니다.' 'Running several game overlays (Discord, NVIDIA, Steam, etc.) at the same time can cause stutter in some games.')
   if ($found.Count -eq 0) {
-    Add-Result $cat '알려진 상주 프로그램' $S_OK '알려진 무거운 상주 프로그램(조명·주변기기 관리, 오버레이 등)이 실행 중이지 않습니다.' ''
+    Add-Result $cat '알려진 상주 프로그램' $S_OK (Txt '알려진 무거운 상주 프로그램(조명·주변기기 관리, 오버레이 등)이 실행 중이지 않습니다.' 'No known heavy background programs (lighting/peripheral tools, overlays, etc.) are running.') ''
   } elseif ($found.Count -ge 4 -or $heavy) {
-    Add-Result $cat '알려진 상주 프로그램' $S_WARN ("{0}개 실행 중: {1}" -f $found.Count, ($found -join ', ')) $appAdv
+    Add-Result $cat '알려진 상주 프로그램' $S_WARN ((Txt "{0}개 실행 중: {1}" "{0} running: {1}") -f $found.Count, ($found -join ', ')) $appAdv
   } else {
-    Add-Result $cat '알려진 상주 프로그램' $S_INFO ("{0}개 실행 중: {1}" -f $found.Count, ($found -join ', ')) $appAdv
+    Add-Result $cat '알려진 상주 프로그램' $S_INFO ((Txt "{0}개 실행 중: {1}" "{0} running: {1}") -f $found.Count, ($found -join ', ')) $appAdv
   }
 
   # --- 지금 CPU 사용량 ---
@@ -2032,12 +2145,12 @@ function Invoke-BackgroundCheck {
   $totalCpu = [math]::Round((($cand | Measure-Object -Property Cpu -Sum).Sum), 0)
   $top = @($cand | Sort-Object Cpu -Descending | Select-Object -First 3 | Where-Object { $_.Cpu -ge 3 })
   $topText = (($top | ForEach-Object { "{0} {1}%" -f $_.Name, [math]::Round($_.Cpu) }) -join ', ')
-  Add-Raw 'CPU 사용량 상위 (3초 측정)' ((@($rawCand | Sort-Object Cpu -Descending | Select-Object -First 8 | ForEach-Object { "{0} {1:N1}% {2:N0}MB" -f $_.Name, $_.Cpu, $_.MemMB })) -join "`n")
-  $f = ("약 {0}% (게임을 하지 않는 지금 3초 동안 측정)" -f $totalCpu)
-  if ($topText) { $f += (". 많이 쓰는 프로그램: " + $topText) }
-  if ($avCpu -ge 3) { $f += (". 윈도우 보안(백신) 검사 {0}%는 이 도구가 실행되면서 생긴 검사일 수 있어 판정에서 뺐습니다" -f $avCpu) }
+  Add-Raw (Txt 'CPU 사용량 상위 (3초 측정)' 'Top CPU usage (3-second sample)') ((@($rawCand | Sort-Object Cpu -Descending | Select-Object -First 8 | ForEach-Object { "{0} {1:N1}% {2:N0}MB" -f $_.Name, $_.Cpu, $_.MemMB })) -join "`n")
+  $f = ((Txt "약 {0}% (게임을 하지 않는 지금 3초 동안 측정)" "about {0}% (measured for 3 seconds now, while not gaming)") -f $totalCpu)
+  if ($topText) { $f += ((Txt ". 많이 쓰는 프로그램: " ". Heavy programs: ") + $topText) }
+  if ($avCpu -ge 3) { $f += ((Txt ". 윈도우 보안(백신) 검사 {0}%는 이 도구가 실행되면서 생긴 검사일 수 있어 판정에서 뺐습니다" ". Windows Security (antivirus) scanning at {0}% was left out of the judgment because it may be caused by running this tool") -f $avCpu) }
   if ($totalCpu -ge 40 -or @($top | Where-Object { $_.Cpu -ge 15 }).Count -gt 0) {
-    Add-Result $cat '지금 CPU 사용량' $S_WARN $f '아무것도 안 하는데 CPU를 많이 쓰는 프로그램이 있으면 게임 중 끊김의 원인이 될 수 있습니다. 작업 관리자(Ctrl+Shift+Esc)에서 해당 프로그램이 무엇인지 확인하세요. 윈도우 업데이트나 백신 검사가 잠깐 돌고 있는 경우도 있으니, 몇 분 뒤 다시 실행해 같은지 보세요.'
+    Add-Result $cat '지금 CPU 사용량' $S_WARN $f (Txt '아무것도 안 하는데 CPU를 많이 쓰는 프로그램이 있으면 게임 중 끊김의 원인이 될 수 있습니다. 작업 관리자(Ctrl+Shift+Esc)에서 해당 프로그램이 무엇인지 확인하세요. 윈도우 업데이트나 백신 검사가 잠깐 돌고 있는 경우도 있으니, 몇 분 뒤 다시 실행해 같은지 보세요.' 'Programs using a lot of CPU while idle can cause stutter in games. Check what the program is in Task Manager (Ctrl+Shift+Esc). Windows Update or an antivirus scan may be running briefly, so run this again a few minutes later to see if it is the same.')
   } else {
     Add-Result $cat '지금 CPU 사용량' $S_OK $f ''
   }
@@ -2049,10 +2162,10 @@ function Invoke-BackgroundCheck {
     $freeGB = [double]$os.FreePhysicalMemory / 1MB
     $usedPct = [math]::Round(100.0 * ($totGB - $freeGB) / $totGB)
     $topMem = @($byName | Where-Object { $_.MemMB -ge 100 } | Sort-Object MemMB -Descending | Select-Object -First 3)
-    $f = ("사용 중 {0}GB / {1}GB ({2}%)" -f [math]::Round($totGB - $freeGB, 1), [math]::Round($totGB, 1), $usedPct)
-    if ($topMem.Count) { $f += (". 많이 쓰는 프로그램: " + (($topMem | ForEach-Object { "{0} {1:N1}GB" -f $_.Name, ($_.MemMB / 1024) }) -join ', ')) }
+    $f = ((Txt "사용 중 {0}GB / {1}GB ({2}%)" "{0}GB / {1}GB in use ({2}%)") -f [math]::Round($totGB - $freeGB, 1), [math]::Round($totGB, 1), $usedPct)
+    if ($topMem.Count) { $f += ((Txt ". 많이 쓰는 프로그램: " ". Heavy programs: ") + (($topMem | ForEach-Object { "{0} {1:N1}GB" -f $_.Name, ($_.MemMB / 1024) }) -join ', ')) }
     if ($usedPct -ge 85) {
-      Add-Result $cat '지금 램 사용량' $S_WARN $f '게임을 하지 않는데도 램이 거의 꽉 찼습니다. 게임 전에 웹 브라우저 탭 등을 닫거나 상주 프로그램을 줄이세요. 자주 그렇다면 램 증설을 고려하세요.'
+      Add-Result $cat '지금 램 사용량' $S_WARN $f (Txt '게임을 하지 않는데도 램이 거의 꽉 찼습니다. 게임 전에 웹 브라우저 탭 등을 닫거나 상주 프로그램을 줄이세요. 자주 그렇다면 램 증설을 고려하세요.' 'RAM is almost full even without gaming. Close browser tabs and the like before gaming, or reduce background programs. If this happens often, consider adding RAM.')
     } else {
       Add-Result $cat '지금 램 사용량' $S_OK $f ''
     }
@@ -2063,10 +2176,10 @@ function Invoke-BackgroundCheck {
     $entries = Get-StartupEntries
     $on = @($entries | Where-Object { $_.On } | ForEach-Object { $_.Name } | Sort-Object -Unique)
     $list = ($on | Select-Object -First 12) -join ', '
-    if ($on.Count -gt 12) { $list += (' 외 {0}개' -f ($on.Count - 12)) }
-    $f = ("켜진 시작 프로그램 {0}개" -f $on.Count)
+    if ($on.Count -gt 12) { $list += ((Txt ' 외 {0}개' ' and {0} more') -f ($on.Count - 12)) }
+    $f = ((Txt "켜진 시작 프로그램 {0}개" "{0} startup programs enabled") -f $on.Count)
     if ($on.Count) { $f += (": " + $list) }
-    $adv = '작업 관리자(Ctrl+Shift+Esc) → [시작 앱]에서 안 쓰는 프로그램을 "사용 안 함"으로 바꾸면 부팅이 빨라지고 메모리 여유가 생깁니다. 백신·오디오·그래픽 드라이버 관련 항목은 그대로 두세요.'
+    $adv = (Txt '작업 관리자(Ctrl+Shift+Esc) → [시작 앱]에서 안 쓰는 프로그램을 "사용 안 함"으로 바꾸면 부팅이 빨라지고 메모리 여유가 생깁니다. 백신·오디오·그래픽 드라이버 관련 항목은 그대로 두세요.' 'In Task Manager (Ctrl+Shift+Esc) → [Startup apps], set programs you do not use to "Disabled" to boot faster and free memory. Leave antivirus, audio and graphics driver items as they are.')
     if ($on.Count -ge 15) { Add-Result $cat '시작 프로그램' $S_WARN $f $adv }
     else { Add-Result $cat '시작 프로그램' $S_INFO $f $(if ($on.Count -ge 8) { $adv } else { '' }) }
 
@@ -2078,9 +2191,9 @@ function Invoke-BackgroundCheck {
       if ($offered.ContainsKey($key)) { continue }
       $offered[$key] = $true
       $isLm = ([string]$e.ApKey).StartsWith('HKLM')
-      Add-Fix -Id ('startup:' + $key) -Category $cat -Title ('시작 프로그램 끄기: ' + $e.Name) -From '켜짐' -To '꺼짐 (다음 로그인부터)' -Kind 'Reg' -Params @{ Ops = @(@{ Path = [string]$e.ApKey; Name = [string]$e.ValueName; Type = 'Binary'; Value = (Get-StartupOffValue) }) } -Note '윈도우가 켜질 때 이 프로그램이 자동으로 실행되지 않게 합니다. 작업 관리자 [시작 앱]에서 [사용 안 함]을 누른 것과 같고, 프로그램을 지우지 않으므로 필요할 때 직접 실행하면 됩니다. 메신저처럼 켜져 있어야 알림을 받는 프로그램은 신중히 고르세요.' -NeedAdmin:$isLm -UsesHkcu:(-not $isLm) -System:$isLm
+      Add-Fix -Id ('startup:' + $key) -Category $cat -Title ((Txt '시작 프로그램 끄기: ' 'Disable startup program: ') + $e.Name) -From (Txt '켜짐' 'On') -To (Txt '꺼짐 (다음 로그인부터)' 'Off (from next sign-in)') -Kind 'Reg' -Params @{ Ops = @(@{ Path = [string]$e.ApKey; Name = [string]$e.ValueName; Type = 'Binary'; Value = (Get-StartupOffValue) }) } -Note (Txt '윈도우가 켜질 때 이 프로그램이 자동으로 실행되지 않게 합니다. 작업 관리자 [시작 앱]에서 [사용 안 함]을 누른 것과 같고, 프로그램을 지우지 않으므로 필요할 때 직접 실행하면 됩니다. 메신저처럼 켜져 있어야 알림을 받는 프로그램은 신중히 고르세요.' 'Stops this program from starting automatically with Windows. It is the same as [Disable] in Task Manager [Startup apps]; the program is not removed, so you can still start it yourself. Choose carefully for programs like messengers that must run to receive notifications.') -NeedAdmin:$isLm -UsesHkcu:(-not $isLm) -System:$isLm
     }
-    if ($on.Count -gt 0) { Add-Link 'startupapps' '시작 앱 설정 열기' 'ms-settings:startupapps' '윈도우 설정의 [시작 앱] 화면을 엽니다.' '' }
+    if ($on.Count -gt 0) { Add-Link 'startupapps' (Txt '시작 앱 설정 열기' 'Open Startup apps settings') 'ms-settings:startupapps' (Txt '윈도우 설정의 [시작 앱] 화면을 엽니다.' 'Opens the [Startup apps] page in Windows Settings.') '' }
   } catch { }
 }
 
@@ -2091,7 +2204,7 @@ function Invoke-NetworkCheck {
   $cat = '네트워크'
   $adapters = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceDescription -notmatch 'Bluetooth' })
   if ($adapters.Count -eq 0) {
-    Add-Result $cat '네트워크 어댑터' $S_NA '네트워크 어댑터 정보를 읽지 못했습니다.' ''
+    Add-Result $cat '네트워크 어댑터' $S_NA (Txt '네트워크 어댑터 정보를 읽지 못했습니다.' 'Could not read network adapter information.') ''
     return
   }
 
@@ -2120,7 +2233,7 @@ function Invoke-NetworkCheck {
       elseif ($l -match '^\s*(Radio type|라디오 유형|무선 유형)\s*:\s*(.+?)\s*$') { $radio = $Matches[2] }
     }
   } catch { }
-  Add-Raw '와이파이 (이름·주소 제외)' ("Band={0} Channel={1} Radio={2}" -f $band, $chan, $radio)
+  Add-Raw (Txt '와이파이 (이름·주소 제외)' 'Wi-Fi (name/address excluded)') ("Band={0} Channel={1} Radio={2}" -f $band, $chan, $radio)
 
   foreach ($a in $adapters) {
     $desc   = [string]$a.InterfaceDescription
@@ -2128,7 +2241,7 @@ function Invoke-NetworkCheck {
     $isUp   = ([string]$a.Status -eq 'Up')
     if ($isWifi) { $kindName = '와이파이' } else { $kindName = '유선 랜' }
     $item = ("{0}: {1}" -f $kindName, $desc)
-    if ($isUp) { $statusText = ("연결됨 ({0})" -f $a.LinkSpeed) } else { $statusText = '연결 안 됨' }
+    if ($isUp) { $statusText = ((Txt "연결됨 ({0})" "connected ({0})") -f $a.LinkSpeed) } else { $statusText = (Txt '연결 안 됨' 'not connected') }
 
     $adv = @()
     try { $adv = @(Get-NetAdapterAdvancedProperty -Name $a.Name -ErrorAction Stop) } catch { }
@@ -2144,41 +2257,41 @@ function Invoke-NetworkCheck {
         if (@(@($p.ValidRegistryValues) | ForEach-Object { [string]$_ }) -contains '0') { $offKw += $kw }
       }
     }
-    Add-Raw ("랜카드 고급 속성: " + $desc) ($rawAdv -join "`n")
+    Add-Raw ((Txt "랜카드 고급 속성: " "Network card advanced properties: ") + $desc) ($rawAdv -join "`n")
 
     $allowOff = ''
     try { $allowOff = [string](Get-NetAdapterPowerManagement -Name $a.Name -ErrorAction Stop).AllowComputerToTurnOffDevice } catch { }
 
     if (-not $isWifi) {
       $issues = @()
-      if ($on.Count -gt 0) { $issues += ('켜진 절전 기능: ' + ($on -join ', ')) }
-      if ($allowOff -eq 'Enabled' -and -not $IsLaptop) { $issues += "'전원을 절약하기 위해 컴퓨터가 이 장치를 끌 수 있음' 켜짐" }
+      if ($on.Count -gt 0) { $issues += ((Txt '켜진 절전 기능: ' 'Power-saving features on: ') + ($on -join ', ')) }
+      if ($allowOff -eq 'Enabled' -and -not $IsLaptop) { $issues += (Txt "'전원을 절약하기 위해 컴퓨터가 이 장치를 끌 수 있음' 켜짐" "'Allow the computer to turn off this device to save power' is on") }
       if ($issues.Count -gt 0) {
-        Add-Result $cat $item $S_WARN ($statusText + '. ' + ($issues -join ' / ')) '온라인 게임 중 핑이 튀거나 끊긴다면 꺼 볼 만한 항목입니다. 장치 관리자 → 네트워크 어댑터 → 이 랜카드 더블클릭 → [고급] 탭에서 해당 항목을 "사용 안 함"으로, [전원 관리] 탭에서 체크를 해제하세요(고치기 창에서도 끌 수 있습니다). 모든 PC에서 문제를 일으키는 것은 아닙니다.'
+        Add-Result $cat $item $S_WARN ($statusText + '. ' + ($issues -join ' / ')) (Txt '온라인 게임 중 핑이 튀거나 끊긴다면 꺼 볼 만한 항목입니다. 장치 관리자 → 네트워크 어댑터 → 이 랜카드 더블클릭 → [고급] 탭에서 해당 항목을 "사용 안 함"으로, [전원 관리] 탭에서 체크를 해제하세요(고치기 창에서도 끌 수 있습니다). 모든 PC에서 문제를 일으키는 것은 아닙니다.' 'Worth turning off if your ping spikes or drops during online games. In Device Manager → Network adapters → double-click this network card → [Advanced] tab, set the item to "Disabled", and on the [Power Management] tab uncheck the box (you can also turn them off in the fix window). It does not cause problems on every PC.')
         $pmOff = ($allowOff -eq 'Enabled' -and -not $IsLaptop)
         if ($offKw.Count -gt 0 -or $pmOff) {
-          Add-Fix -Id ('nic-power:' + [string]$a.Name) -Category $cat -Title ('랜카드 절전 끄기: ' + $desc) -From '절전 켜짐' -To '절전 끔' -Kind 'NicProp' -Params @{ Adapter = [string]$a.Name; Keywords = @($offKw); TurnOffPm = $pmOff } -Note '랜카드의 절전 기능(Energy Efficient Ethernet·Green Ethernet 등)을 끕니다. 적용하는 순간 인터넷이 몇 초 끊겼다가 다시 연결됩니다. 핑이 튀거나 끊기는 문제가 있을 때 해 볼 만한 설정이며, 효과가 없으면 되돌리세요.' -NeedAdmin -System
+          Add-Fix -Id ('nic-power:' + [string]$a.Name) -Category $cat -Title ((Txt '랜카드 절전 끄기: ' 'Turn off network card power saving: ') + $desc) -From (Txt '절전 켜짐' 'Power saving on') -To (Txt '절전 끔' 'Power saving off') -Kind 'NicProp' -Params @{ Adapter = [string]$a.Name; Keywords = @($offKw); TurnOffPm = $pmOff } -Note (Txt '랜카드의 절전 기능(Energy Efficient Ethernet·Green Ethernet 등)을 끕니다. 적용하는 순간 인터넷이 몇 초 끊겼다가 다시 연결됩니다. 핑이 튀거나 끊기는 문제가 있을 때 해 볼 만한 설정이며, 효과가 없으면 되돌리세요.' 'Turns off the network card''s power-saving features (Energy Efficient Ethernet, Green Ethernet, etc.). The internet drops for a few seconds when applied and then reconnects. Worth trying if your ping spikes or drops; undo it if it does not help.') -NeedAdmin -System
         }
       } else {
-        Add-Result $cat $item $S_OK ($statusText + '. 절전 관련 설정에 문제 없음') ''
+        Add-Result $cat $item $S_OK ($statusText + (Txt '. 절전 관련 설정에 문제 없음' '. No issues with power-saving settings')) ''
       }
       if ($isUp -and $a.Speed -and [double]$a.Speed -le 100000000) {
-        Add-Result $cat ("유선 연결 속도: " + $desc) $S_WARN ("{0}로 연결되어 있습니다." -f $a.LinkSpeed) '요즘 랜카드와 공유기는 대부분 1Gbps 이상으로 연결됩니다. 100Mbps 이하라면 랜선 불량이나 오래된 랜선(CAT5), 공유기 포트 문제일 수 있으니 랜선을 바꾸거나 다른 포트에 꽂아 보세요. (인터넷 요금제 속도와는 별개입니다.)'
+        Add-Result $cat ("유선 연결 속도: " + $desc) $S_WARN ((Txt "{0}로 연결되어 있습니다." "Connected at {0}.") -f $a.LinkSpeed) (Txt '요즘 랜카드와 공유기는 대부분 1Gbps 이상으로 연결됩니다. 100Mbps 이하라면 랜선 불량이나 오래된 랜선(CAT5), 공유기 포트 문제일 수 있으니 랜선을 바꾸거나 다른 포트에 꽂아 보세요. (인터넷 요금제 속도와는 별개입니다.)' 'Most network cards and routers today connect at 1Gbps or more. If it is 100Mbps or less, the LAN cable may be faulty or old (CAT5), or the router port may be the problem; try another cable or port. (This is separate from your internet plan speed.)')
       }
     } else {
       if (-not $isUp) {
-        Add-Result $cat $item $S_INFO '연결 안 됨' ''
+        Add-Result $cat $item $S_INFO (Txt '연결 안 됨' 'not connected') ''
         continue
       }
       $bandText = $null
       if ($band) { $bandText = $band }
-      elseif ($chan) { if ($chan -le 14) { $bandText = '2.4 GHz(추정)' } else { $bandText = '5 GHz 이상(추정)' } }
+      elseif ($chan) { if ($chan -le 14) { $bandText = (Txt '2.4 GHz(추정)' '2.4 GHz (estimated)') } else { $bandText = (Txt '5 GHz 이상(추정)' '5 GHz or higher (estimated)') } }
       if (-not $bandText) {
-        Add-Result $cat $item $S_NA ("{0}. 주파수 대역을 읽지 못했습니다." -f $statusText) 'Windows 11 최신 버전에서는 [설정 → 개인 정보 및 보안 → 위치]가 켜져 있어야 와이파이 정보를 읽을 수 있습니다.'
+        Add-Result $cat $item $S_NA ((Txt "{0}. 주파수 대역을 읽지 못했습니다." "{0}. Could not read the frequency band.") -f $statusText) (Txt 'Windows 11 최신 버전에서는 [설정 → 개인 정보 및 보안 → 위치]가 켜져 있어야 와이파이 정보를 읽을 수 있습니다.' 'On recent Windows 11 versions, [Settings → Privacy & security → Location] must be on to read Wi-Fi information.')
       } elseif ($bandText -match '2\.4') {
-        Add-Result $cat $item $S_WARN ("2.4GHz 대역에 연결되어 있습니다 ({0})." -f $statusText) '2.4GHz는 느리고 간섭이 많습니다. 공유기가 5GHz를 지원하면 이름 끝에 _5G 등이 붙은 와이파이로 연결하세요. 게임은 가능하면 유선 연결이 가장 안정적입니다.'
+        Add-Result $cat $item $S_WARN ((Txt "2.4GHz 대역에 연결되어 있습니다 ({0})." "Connected on the 2.4GHz band ({0}).") -f $statusText) (Txt '2.4GHz는 느리고 간섭이 많습니다. 공유기가 5GHz를 지원하면 이름 끝에 _5G 등이 붙은 와이파이로 연결하세요. 게임은 가능하면 유선 연결이 가장 안정적입니다.' '2.4GHz is slow and has a lot of interference. If your router supports 5GHz, connect to the Wi-Fi whose name ends in _5G or similar. For gaming, a wired connection is the most stable if possible.')
       } else {
-        Add-Result $cat $item $S_OK ("{0} 대역에 연결되어 있습니다 ({1})." -f $bandText, $statusText) ''
+        Add-Result $cat $item $S_OK ((Txt "{0} 대역에 연결되어 있습니다 ({1})." "Connected on the {0} band ({1}).") -f $bandText, $statusText) ''
       }
     }
   }
@@ -2193,9 +2306,9 @@ function Invoke-SecurityCheck {
   $fw = $null
   try { $fw = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'PEFirmwareType' -ErrorAction Stop).PEFirmwareType } catch { }
   if ($fw -eq 2) {
-    Add-Result $cat '부팅 방식' $S_OK 'UEFI 모드' ''
+    Add-Result $cat '부팅 방식' $S_OK (Txt 'UEFI 모드' 'UEFI mode') ''
   } elseif ($fw -eq 1) {
-    Add-Result $cat '부팅 방식' $S_WARN '레거시(BIOS/CSM) 모드로 설치되어 있습니다.' '이 상태에서는 보안 부팅, Resizable BAR 등을 쓸 수 없습니다. UEFI로 바꾸려면 디스크 변환이나 윈도우 재설치가 필요할 수 있어 잘 아는 사람의 도움을 권합니다.'
+    Add-Result $cat '부팅 방식' $S_WARN (Txt '레거시(BIOS/CSM) 모드로 설치되어 있습니다.' 'Installed in legacy (BIOS/CSM) mode.') (Txt '이 상태에서는 보안 부팅, Resizable BAR 등을 쓸 수 없습니다. UEFI로 바꾸려면 디스크 변환이나 윈도우 재설치가 필요할 수 있어 잘 아는 사람의 도움을 권합니다.' 'In this state you cannot use Secure Boot, Resizable BAR, etc. Switching to UEFI may need disk conversion or reinstalling Windows, so getting help from someone experienced is recommended.')
   }
 
   $sb = $null
@@ -2207,14 +2320,14 @@ function Invoke-SecurityCheck {
     } catch { }
   }
   if ($sb -eq $true) {
-    Add-Result $cat '보안 부팅(Secure Boot)' $S_OK '켜짐' ''
+    Add-Result $cat '보안 부팅(Secure Boot)' $S_OK (Txt '켜짐' 'On') ''
   } elseif ($sb -eq $false) {
-    Add-Result $cat '보안 부팅(Secure Boot)' $S_WARN '꺼짐' ('발로란트, 배틀필드 6 같은 일부 온라인 게임은 보안 부팅이 켜져 있어야 실행됩니다. BIOS의 Boot 또는 Security 메뉴에서 켤 수 있습니다(CSM이 꺼져 있어야 함).' + $BiosTail)
+    Add-Result $cat '보안 부팅(Secure Boot)' $S_WARN (Txt '꺼짐' 'Off') ((Txt '발로란트, 배틀필드 6 같은 일부 온라인 게임은 보안 부팅이 켜져 있어야 실행됩니다. BIOS의 Boot 또는 Security 메뉴에서 켤 수 있습니다(CSM이 꺼져 있어야 함).' 'Some online games such as Valorant and Battlefield 6 only run with Secure Boot on. You can turn it on in the Boot or Security menu of the BIOS (CSM must be off).') + $BiosTail)
   } else {
-    Add-Result $cat '보안 부팅(Secure Boot)' $S_NA '확인하지 못했습니다.' ''
+    Add-Result $cat '보안 부팅(Secure Boot)' $S_NA (Txt '확인하지 못했습니다.' 'Could not check.') ''
   }
 
-  $tpmAdv = 'BIOS에서 Intel PTT(인텔 CPU) 또는 AMD fTPM(AMD CPU)을 켜세요. 윈도우 11과 일부 온라인 게임(발로란트 등)에 필요합니다.' + $BiosTail
+  $tpmAdv = (Txt 'BIOS에서 Intel PTT(인텔 CPU) 또는 AMD fTPM(AMD CPU)을 켜세요. 윈도우 11과 일부 온라인 게임(발로란트 등)에 필요합니다.' 'Turn on Intel PTT (Intel CPU) or AMD fTPM (AMD CPU) in the BIOS. It is needed for Windows 11 and some online games (Valorant, etc.).') + $BiosTail
   if ($IsAdmin) {
     $done = $false
     try {
@@ -2223,9 +2336,9 @@ function Invoke-SecurityCheck {
         $spec = ([string]$t.SpecVersion).Split(',')[0].Trim()
         Add-Raw 'TPM' ("SpecVersion={0} Enabled={1} Activated={2}" -f $t.SpecVersion, $t.IsEnabled_InitialValue, $t.IsActivated_InitialValue)
         if ($spec -like '2.0*' -and $t.IsEnabled_InitialValue -ne $false) {
-          Add-Result $cat 'TPM' $S_OK ("TPM {0} 켜짐" -f $spec) ''
+          Add-Result $cat 'TPM' $S_OK ((Txt "TPM {0} 켜짐" "TPM {0} on") -f $spec) ''
         } else {
-          Add-Result $cat 'TPM' $S_WARN ("TPM {0} (켜짐 여부: {1})" -f $spec, $t.IsEnabled_InitialValue) $tpmAdv
+          Add-Result $cat 'TPM' $S_WARN ((Txt "TPM {0} (켜짐 여부: {1})" "TPM {0} (enabled: {1})") -f $spec, $t.IsEnabled_InitialValue) $tpmAdv
         }
         $done = $true
       }
@@ -2233,14 +2346,14 @@ function Invoke-SecurityCheck {
     if (-not $done) {
       try {
         $gt = Get-Tpm -ErrorAction Stop
-        if ($gt.TpmPresent -and $gt.TpmReady) { Add-Result $cat 'TPM' $S_OK 'TPM 켜짐' '' }
-        else { Add-Result $cat 'TPM' $S_WARN 'TPM이 꺼져 있거나 준비되지 않았습니다.' $tpmAdv }
+        if ($gt.TpmPresent -and $gt.TpmReady) { Add-Result $cat 'TPM' $S_OK (Txt 'TPM 켜짐' 'TPM on') '' }
+        else { Add-Result $cat 'TPM' $S_WARN (Txt 'TPM이 꺼져 있거나 준비되지 않았습니다.' 'TPM is off or not ready.') $tpmAdv }
         $done = $true
       } catch { }
     }
-    if (-not $done) { Add-Result $cat 'TPM' $S_WARN 'TPM을 찾지 못했습니다 (꺼져 있을 수 있음).' $tpmAdv }
+    if (-not $done) { Add-Result $cat 'TPM' $S_WARN (Txt 'TPM을 찾지 못했습니다 (꺼져 있을 수 있음).' 'Could not find a TPM (it may be off).') $tpmAdv }
   } else {
-    Add-Result $cat 'TPM' $S_NA '관리자 권한이 있어야 확인할 수 있습니다.' ''
+    Add-Result $cat 'TPM' $S_NA (Txt '관리자 권한이 있어야 확인할 수 있습니다.' 'Needs administrator rights to check.') ''
   }
 
   try {
@@ -2262,15 +2375,15 @@ function Invoke-SecurityCheck {
       $rawList += ("{0} state=0x{1} on={2}" -f $a.displayName, $hex, $enabled)
       if ($enabled) { $onList += [string]$a.displayName }
     }
-    Add-Raw '백신' ($rawList -join "`n")
+    Add-Raw (Txt '백신' 'Antivirus') ($rawList -join "`n")
     $onList = @($onList | Sort-Object -Unique)
-    if ($onList.Count -ne 1) { Add-Link 'winsec' 'Windows 보안 열기' 'windowsdefender:' '윈도우 보안(백신) 설정 화면을 엽니다.' '' }
+    if ($onList.Count -ne 1) { Add-Link 'winsec' (Txt 'Windows 보안 열기' 'Open Windows Security') 'windowsdefender:' (Txt '윈도우 보안(백신) 설정 화면을 엽니다.' 'Opens the Windows Security (antivirus) settings page.') '' }
     if ($onList.Count -ge 2) {
-      Add-Result $cat '백신 프로그램' $S_WARN ("실시간 감시가 켜진 백신이 {0}개입니다: {1}" -f $onList.Count, ($onList -join ', ')) '백신 2개를 동시에 켜 두면 서로 검사하느라 PC가 느려지거나 충돌할 수 있습니다. 하나만 남기세요. 윈도우 기본 Microsoft Defender만으로도 충분합니다.'
+      Add-Result $cat '백신 프로그램' $S_WARN ((Txt "실시간 감시가 켜진 백신이 {0}개입니다: {1}" "{0} antivirus programs have real-time protection on: {1}") -f $onList.Count, ($onList -join ', ')) (Txt '백신 2개를 동시에 켜 두면 서로 검사하느라 PC가 느려지거나 충돌할 수 있습니다. 하나만 남기세요. 윈도우 기본 Microsoft Defender만으로도 충분합니다.' 'Running 2 antivirus programs at once can slow down the PC or cause conflicts as they scan each other. Keep only one. The built-in Microsoft Defender is enough.')
     } elseif ($onList.Count -eq 1) {
-      Add-Result $cat '백신 프로그램' $S_OK ("{0} 켜짐" -f $onList[0]) ''
+      Add-Result $cat '백신 프로그램' $S_OK ((Txt "{0} 켜짐" "{0} on") -f $onList[0]) ''
     } elseif ($avs.Count -gt 0) {
-      Add-Result $cat '백신 프로그램' $S_WARN '실시간 감시가 켜진 백신이 없습니다.' '[설정 → 개인 정보 및 보안 → Windows 보안 → 바이러스 및 위협 방지]에서 실시간 보호를 켜세요.'
+      Add-Result $cat '백신 프로그램' $S_WARN (Txt '실시간 감시가 켜진 백신이 없습니다.' 'No antivirus with real-time protection is on.') (Txt '[설정 → 개인 정보 및 보안 → Windows 보안 → 바이러스 및 위협 방지]에서 실시간 보호를 켜세요.' 'Turn on real-time protection in [Settings → Privacy & security → Windows Security → Virus & threat protection].')
     }
   } catch { }
 }
@@ -2325,7 +2438,7 @@ function Get-EventsSafe([string]$LogName, [string]$Provider, [int[]]$Ids, [int]$
     $id = [string]$_.FullyQualifiedErrorId
     $msg = [string]$_.Exception.Message
     if ($id -match 'NoMatching' -or $msg -match 'No events were found|일치하는 이벤트|이벤트를 찾을 수 없|not an event provider|이벤트 공급자') { return ,@() }
-    Add-Raw ('이벤트 로그 읽기 오류: ' + $LogName + ' ' + $Provider) $msg
+    Add-Raw ((Txt '이벤트 로그 읽기 오류: ' 'Event log read error: ') + $LogName + ' ' + $Provider) $msg
     return $null
   }
 }
@@ -2378,9 +2491,9 @@ function Invoke-StabilityCheck {
   # --- 블루스크린 ---
   $bsod = Get-EventsSafe 'System' 'Microsoft-Windows-WER-SystemErrorReporting' @(1001)
   if ($null -eq $bsod) {
-    Add-Result $cat '블루스크린(최근 30일)' $S_NA '기록을 읽지 못했습니다.' ''
+    Add-Result $cat '블루스크린(최근 30일)' $S_NA (Txt '기록을 읽지 못했습니다.' 'Could not read the records.') ''
   } elseif ($bsod.Count -eq 0) {
-    Add-Result $cat '블루스크린(최근 30일)' $S_OK '없음' ''
+    Add-Result $cat '블루스크린(최근 30일)' $S_OK (Txt '없음' 'None') ''
   } else {
     $codes = @()
     foreach ($ev in $bsod) {
@@ -2396,23 +2509,23 @@ function Invoke-StabilityCheck {
     $txt = (($groups | ForEach-Object {
           $nm = ''
           if ($BugCheckNames.ContainsKey($_.Name)) { $nm = ' ' + $BugCheckNames[$_.Name] }
-          "0x{0}{1} {2}회" -f $_.Name, $nm, $_.Count }) -join ', ')
+          (Txt "0x{0}{1} {2}회" "0x{0}{1} {2} times") -f $_.Name, $nm, $_.Count }) -join ', ')
     $last = ($bsod | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated.ToString('yyyy-MM-dd HH:mm')
     $hints = @()
-    if (@($codes | Where-Object { @('1A', '4E', '50', '19', 'C2') -contains $_ }).Count) { $hints += '메모리 관련 오류가 보입니다. 램 설정(XMP/D.O.C.P.)을 최근 바꿨다면 원래대로 되돌려 보고, 시작 메뉴의 "Windows 메모리 진단"을 실행해 보세요.' }
-    if (@($codes | Where-Object { @('116', '117', '113', '119', '10E') -contains $_ }).Count) { $hints += '그래픽 관련 오류가 보입니다. 그래픽 드라이버를 새로 설치하고, 그래픽카드 오버클럭을 쓰고 있다면 끄세요.' }
-    if (@($codes | Where-Object { @('124', '101') -contains $_ }).Count) { $hints += 'CPU·하드웨어 오류가 보입니다. 오버클럭·언더볼트·XMP 설정을 기본값으로 돌려 보고, 온도와 파워(PSU)를 확인하세요.' }
-    if (@($codes | Where-Object { @('7A', '77', 'F4', '24', '154') -contains $_ }).Count) { $hints += '디스크 관련 오류가 보입니다. 중요한 자료를 백업하고 SSD/HDD 상태와 케이블을 확인하세요.' }
-    if ($hints.Count -eq 0) { $hints += '드라이버 문제인 경우가 많습니다. 칩셋·그래픽 드라이버를 최신으로 설치하고, 블루스크린 직전에 새로 설치한 프로그램이나 장치가 있는지 떠올려 보세요.' }
+    if (@($codes | Where-Object { @('1A', '4E', '50', '19', 'C2') -contains $_ }).Count) { $hints += (Txt '메모리 관련 오류가 보입니다. 램 설정(XMP/D.O.C.P.)을 최근 바꿨다면 원래대로 되돌려 보고, 시작 메뉴의 "Windows 메모리 진단"을 실행해 보세요.' 'Memory-related errors appear. If you recently changed RAM settings (XMP/D.O.C.P.), set them back, and run "Windows Memory Diagnostic" from the Start menu.') }
+    if (@($codes | Where-Object { @('116', '117', '113', '119', '10E') -contains $_ }).Count) { $hints += (Txt '그래픽 관련 오류가 보입니다. 그래픽 드라이버를 새로 설치하고, 그래픽카드 오버클럭을 쓰고 있다면 끄세요.' 'Graphics-related errors appear. Reinstall the graphics driver, and turn off graphics card overclocking if you use it.') }
+    if (@($codes | Where-Object { @('124', '101') -contains $_ }).Count) { $hints += (Txt 'CPU·하드웨어 오류가 보입니다. 오버클럭·언더볼트·XMP 설정을 기본값으로 돌려 보고, 온도와 파워(PSU)를 확인하세요.' 'CPU/hardware errors appear. Set overclocking, undervolting and XMP back to default, and check temperatures and the power supply (PSU).') }
+    if (@($codes | Where-Object { @('7A', '77', 'F4', '24', '154') -contains $_ }).Count) { $hints += (Txt '디스크 관련 오류가 보입니다. 중요한 자료를 백업하고 SSD/HDD 상태와 케이블을 확인하세요.' 'Disk-related errors appear. Back up important data and check the SSD/HDD health and cables.') }
+    if ($hints.Count -eq 0) { $hints += (Txt '드라이버 문제인 경우가 많습니다. 칩셋·그래픽 드라이버를 최신으로 설치하고, 블루스크린 직전에 새로 설치한 프로그램이나 장치가 있는지 떠올려 보세요.' 'This is often a driver problem. Install the latest chipset and graphics drivers, and think about whether you installed a new program or device right before the blue screen.') }
     $st = $S_WARN
     if ($bsod.Count -ge 2) { $st = $S_BAD }
-    Add-Result $cat '블루스크린(최근 30일)' $st ("{0}회 (가장 최근 {1}). 코드: {2}" -f $bsod.Count, $last, $txt) ($hints -join ' ')
+    Add-Result $cat '블루스크린(최근 30일)' $st ((Txt "{0}회 (가장 최근 {1}). 코드: {2}" "{0} times (latest {1}). Codes: {2}") -f $bsod.Count, $last, $txt) ($hints -join ' ')
   }
 
   # --- 갑자기 꺼짐 (Kernel-Power 41) ---
   $kp = Get-EventsSafe 'System' 'Microsoft-Windows-Kernel-Power' @(41)
   if ($null -eq $kp) {
-    Add-Result $cat '갑자기 꺼짐(최근 30일)' $S_NA '기록을 읽지 못했습니다.' ''
+    Add-Result $cat '갑자기 꺼짐(최근 30일)' $S_NA (Txt '기록을 읽지 못했습니다.' 'Could not read the records.') ''
   } else {
     $sudden = @(); $button = 0; $withBsod = 0
     foreach ($ev in $kp) {
@@ -2422,44 +2535,44 @@ function Invoke-StabilityCheck {
       elseif ($pb -and $pb -ne '0') { $button++ }
       else { $sudden += $ev }
     }
-    $f = ("원인 없이 갑자기 꺼지거나 재시작된 기록 {0}회" -f $sudden.Count)
-    if ($button) { $f += (", 전원 버튼을 길게 눌러 끈 기록 {0}회" -f $button) }
-    if ($sudden.Count) { $f += (" (가장 최근 {0})" -f ($sudden | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated.ToString('yyyy-MM-dd HH:mm')) }
+    $f = ((Txt "원인 없이 갑자기 꺼지거나 재시작된 기록 {0}회" "{0} unexpected shutdowns or restarts") -f $sudden.Count)
+    if ($button) { $f += ((Txt ", 전원 버튼을 길게 눌러 끈 기록 {0}회" ", {0} forced shutdowns with the power button") -f $button) }
+    if ($sudden.Count) { $f += ((Txt " (가장 최근 {0})" " (latest {0})") -f ($sudden | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated.ToString('yyyy-MM-dd HH:mm')) }
     if ($sudden.Count -eq 0) {
       Add-Result $cat '갑자기 꺼짐(최근 30일)' $S_OK $f ''
     } elseif ($sudden.Count -le 2) {
-      Add-Result $cat '갑자기 꺼짐(최근 30일)' $S_INFO $f '정전, 멀티탭 전원 차단, 리셋 버튼, 부품 교체 후 부팅 실패 같은 경우라면 괜찮습니다.'
+      Add-Result $cat '갑자기 꺼짐(최근 30일)' $S_INFO $f (Txt '정전, 멀티탭 전원 차단, 리셋 버튼, 부품 교체 후 부팅 실패 같은 경우라면 괜찮습니다.' 'This is fine if it was a power outage, a power strip switched off, the reset button, or a failed boot after replacing parts.')
     } else {
-      Add-Result $cat '갑자기 꺼짐(최근 30일)' $S_WARN $f '정전이나 강제 종료가 아닌데 게임 중 화면이 꺼지며 재부팅되는 일이 반복된다면 파워(PSU) 용량·노후, 그래픽카드 보조전원 케이블, CPU·그래픽카드 온도, 오버클럭·XMP(D.O.C.P.) 설정을 의심해 볼 수 있습니다.'
+      Add-Result $cat '갑자기 꺼짐(최근 30일)' $S_WARN $f (Txt '정전이나 강제 종료가 아닌데 게임 중 화면이 꺼지며 재부팅되는 일이 반복된다면 파워(PSU) 용량·노후, 그래픽카드 보조전원 케이블, CPU·그래픽카드 온도, 오버클럭·XMP(D.O.C.P.) 설정을 의심해 볼 수 있습니다.' 'If the screen goes off and the PC reboots during games repeatedly without a power outage or forced shutdown, suspect the power supply (PSU) capacity or age, the graphics card power cables, CPU/graphics card temperatures, or overclocking/XMP (D.O.C.P.) settings.')
     }
   }
 
   # --- 하드웨어 오류 (WHEA) ---
   $wh = Get-EventsSafe 'System' 'Microsoft-Windows-WHEA-Logger' @()
   if ($null -eq $wh) {
-    Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_NA '기록을 읽지 못했습니다.' ''
+    Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_NA (Txt '기록을 읽지 못했습니다.' 'Could not read the records.') ''
   } else {
     if ($wh.Count -eq 0) {
-      Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_OK '없음' ''
+      Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_OK (Txt '없음' 'None') ''
     } else {
       $fatal = @($wh | Where-Object { $_.Level -le 2 })
       $ids = @($wh | Group-Object Id | Sort-Object Count -Descending)
-      $idText = (($ids | ForEach-Object { "ID {0} {1}회" -f $_.Name, $_.Count }) -join ', ')
+      $idText = (($ids | ForEach-Object { (Txt "ID {0} {1}회" "ID {0} {1} times") -f $_.Name, $_.Count }) -join ', ')
       $advs = @()
       $idList = @($wh | ForEach-Object { [int]$_.Id })
-      if ($idList -contains 19 -or $idList -contains 18) { $advs += 'CPU 쪽 오류(ID 18·19)는 오버클럭·언더볼트(커브 옵티마이저)·램 고속 설정(XMP/D.O.C.P.)이 불안정할 때 흔합니다. 이런 설정을 쓰고 있다면 기본값으로 돌려 보세요.' }
-      if ($idList -contains 47) { $advs += '메모리 오류(ID 47)는 램 고속 설정을 끄거나 램을 다시 꽂아 확인해 보세요.' }
-      if ($idList -contains 17) { $advs += 'PCIe 연결 오류(ID 17)는 그래픽카드·SSD·연장 보드 쪽에서 생긴 것으로, 대부분 자동으로 고쳐지지만 많이 쌓이면 해당 카드를 다시 꽂아 보세요.' }
-      if ($advs.Count -eq 0) { $advs += '하드웨어가 스스로 보고한 오류입니다. 자주 생기면 오버클럭 설정을 기본값으로 돌리고 부품 연결을 확인하세요.' }
-      $cntText = ("{0}회" -f $wh.Count)
-      if ($wh.Count -ge 300) { $cntText = '300회 이상'; $idText = '최근 300개 중 ' + $idText }
-      $f = ("{0} ({1}, 가장 최근 {2})" -f $cntText, $idText, ($wh | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated.ToString('yyyy-MM-dd HH:mm'))
+      if ($idList -contains 19 -or $idList -contains 18) { $advs += (Txt 'CPU 쪽 오류(ID 18·19)는 오버클럭·언더볼트(커브 옵티마이저)·램 고속 설정(XMP/D.O.C.P.)이 불안정할 때 흔합니다. 이런 설정을 쓰고 있다면 기본값으로 돌려 보세요.' 'CPU-side errors (ID 18/19) are common when overclocking, undervolting (Curve Optimizer) or fast RAM settings (XMP/D.O.C.P.) are unstable. If you use such settings, set them back to default.') }
+      if ($idList -contains 47) { $advs += (Txt '메모리 오류(ID 47)는 램 고속 설정을 끄거나 램을 다시 꽂아 확인해 보세요.' 'For memory errors (ID 47), turn off fast RAM settings or reseat the RAM.') }
+      if ($idList -contains 17) { $advs += (Txt 'PCIe 연결 오류(ID 17)는 그래픽카드·SSD·연장 보드 쪽에서 생긴 것으로, 대부분 자동으로 고쳐지지만 많이 쌓이면 해당 카드를 다시 꽂아 보세요.' 'PCIe link errors (ID 17) come from the graphics card, SSD or an adapter. They are usually corrected automatically, but if many pile up, reseat that card.') }
+      if ($advs.Count -eq 0) { $advs += (Txt '하드웨어가 스스로 보고한 오류입니다. 자주 생기면 오버클럭 설정을 기본값으로 돌리고 부품 연결을 확인하세요.' 'These are errors reported by the hardware itself. If they happen often, set overclocking back to default and check the part connections.') }
+      $cntText = ((Txt "{0}회" "{0} times") -f $wh.Count)
+      if ($wh.Count -ge 300) { $cntText = (Txt '300회 이상' '300 or more'); $idText = (Txt '최근 300개 중 ' 'of the last 300: ') + $idText }
+      $f = ((Txt "{0} ({1}, 가장 최근 {2})" "{0} ({1}, latest {2})") -f $cntText, $idText, ($wh | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated.ToString('yyyy-MM-dd HH:mm'))
       if ($fatal.Count) {
-        Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_BAD ($f + (". 심각한 오류 {0}회 포함" -f $fatal.Count)) ($advs -join ' ')
+        Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_BAD ($f + ((Txt ". 심각한 오류 {0}회 포함" ". includes {0} serious errors") -f $fatal.Count)) ($advs -join ' ')
       } elseif (($idList -contains 19) -or ($idList -contains 47) -or $wh.Count -gt 10) {
-        Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_WARN ($f + '. 자동으로 고쳐진 오류입니다.') ($advs -join ' ')
+        Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_WARN ($f + (Txt '. 자동으로 고쳐진 오류입니다.' '. These errors were corrected automatically.')) ($advs -join ' ')
       } else {
-        Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_INFO ($f + '. 자동으로 고쳐진 오류입니다.') ($advs -join ' ')
+        Add-Result $cat '하드웨어 오류 기록(WHEA)' $S_INFO ($f + (Txt '. 자동으로 고쳐진 오류입니다.' '. These errors were corrected automatically.')) ($advs -join ' ')
       }
     }
   }
@@ -2468,7 +2581,7 @@ function Invoke-StabilityCheck {
   $tdr = Get-EventsSafe 'System' 'Display' @(4101)
   $nv  = Get-EventsSafe 'System' 'nvlddmkm' @(153)
   if ($null -eq $tdr -and $null -eq $nv) {
-    Add-Result $cat '그래픽 드라이버 멈춤(최근 30일)' $S_NA '기록을 읽지 못했습니다.' ''
+    Add-Result $cat '그래픽 드라이버 멈춤(최근 30일)' $S_NA (Txt '기록을 읽지 못했습니다.' 'Could not read the records.') ''
   } else {
     $evs = @(@(@($tdr) + @($nv)) | Where-Object { $_ } | Sort-Object TimeCreated)
     $incidents = @()
@@ -2483,22 +2596,22 @@ function Invoke-StabilityCheck {
     $cnt = $incidents.Count
     $cntTdr = @($incTdr | Where-Object { $_ }).Count
     $dates = $incidents
-    if ($evs.Count -gt 0) { Add-Raw '그래픽 드라이버 멈춤 기록' ((@($evs | ForEach-Object { "{0} {1} {2}" -f $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'), $_.ProviderName, $_.Id })) -join "`n") }
+    if ($evs.Count -gt 0) { Add-Raw (Txt '그래픽 드라이버 멈춤 기록' 'Graphics driver hang records') ((@($evs | ForEach-Object { "{0} {1} {2}" -f $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'), $_.ProviderName, $_.Id })) -join "`n") }
     if ($cnt -eq 0) {
-      Add-Result $cat '그래픽 드라이버 멈춤(최근 30일)' $S_OK '없음' ''
+      Add-Result $cat '그래픽 드라이버 멈춤(최근 30일)' $S_OK (Txt '없음' 'None') ''
     } else {
       $last = ($dates | Sort-Object -Descending | Select-Object -First 1).ToString('yyyy-MM-dd HH:mm')
       $recText = ''
-      if ($evs.Count -gt $cnt) { $recText = ("기록 {0}개를 같은 때끼리 묶음, " -f $evs.Count) }
+      if ($evs.Count -gt $cnt) { $recText = ((Txt "기록 {0}개를 같은 때끼리 묶음, " "{0} records grouped by time, ") -f $evs.Count) }
       if ($cntTdr -gt 0) {
         $st = $S_WARN
         if ($cntTdr -ge 5) { $st = $S_BAD }
-        Add-Result $cat '그래픽 드라이버 멈춤(최근 30일)' $st ("{0}회 ({1}가장 최근 {2})" -f $cnt, $recText, $last) '게임 중 화면이 잠깐 까맣게 됐다가 돌아오거나 게임이 튕긴 기록입니다. 그래픽 드라이버를 깨끗하게 다시 설치하고, 그래픽카드 오버클럭(MSI Afterburner 등)을 쓰고 있다면 끄세요. 계속되면 그래픽카드 보조전원 케이블과 파워(PSU)를 확인하세요.'
+        Add-Result $cat '그래픽 드라이버 멈춤(최근 30일)' $st ((Txt "{0}회 ({1}가장 최근 {2})" "{0} times ({1}latest {2})") -f $cnt, $recText, $last) (Txt '게임 중 화면이 잠깐 까맣게 됐다가 돌아오거나 게임이 튕긴 기록입니다. 그래픽 드라이버를 깨끗하게 다시 설치하고, 그래픽카드 오버클럭(MSI Afterburner 등)을 쓰고 있다면 끄세요. 계속되면 그래픽카드 보조전원 케이블과 파워(PSU)를 확인하세요.' 'Records of the screen going black briefly and coming back, or games crashing, during play. Do a clean reinstall of the graphics driver, and turn off graphics card overclocking (MSI Afterburner, etc.) if you use it. If it continues, check the graphics card power cables and the power supply (PSU).')
       } else {
         # NVIDIA 오류(153)만 있고 윈도우의 '멈췄다가 복구됨'(Display 4101) 기록은 없음 → 확실하지 않으므로 한 단계 낮게
         $st = $S_INFO
         if ($cnt -ge 5) { $st = $S_WARN }
-        Add-Result $cat '그래픽 드라이버 멈춤(최근 30일)' $st ("{0}회 (NVIDIA 오류 기록만 있음, {1}가장 최근 {2})" -f $cnt, $recText, $last) "NVIDIA 드라이버가 오류를 기록했지만, 윈도우의 '드라이버가 멈췄다가 복구됨' 기록은 없습니다. 게임이 튕기거나 화면이 잠깐 까맣게 된 적이 없었다면 크게 신경 쓰지 않아도 됩니다. 그런 일이 있었다면 그래픽 드라이버를 깨끗하게 다시 설치하고, 그래픽카드 오버클럭(MSI Afterburner 등)을 쓰고 있다면 끄세요."
+        Add-Result $cat '그래픽 드라이버 멈춤(최근 30일)' $st ((Txt "{0}회 (NVIDIA 오류 기록만 있음, {1}가장 최근 {2})" "{0} times (NVIDIA error records only, {1}latest {2})") -f $cnt, $recText, $last) (Txt "NVIDIA 드라이버가 오류를 기록했지만, 윈도우의 '드라이버가 멈췄다가 복구됨' 기록은 없습니다. 게임이 튕기거나 화면이 잠깐 까맣게 된 적이 없었다면 크게 신경 쓰지 않아도 됩니다. 그런 일이 있었다면 그래픽 드라이버를 깨끗하게 다시 설치하고, 그래픽카드 오버클럭(MSI Afterburner 등)을 쓰고 있다면 끄세요." "The NVIDIA driver logged errors, but Windows has no 'driver stopped responding and recovered' records. If games did not crash and the screen did not go black, you do not need to worry much. If that did happen, do a clean reinstall of the graphics driver and turn off graphics card overclocking (MSI Afterburner, etc.) if you use it.")
       }
     }
   }
@@ -2506,8 +2619,8 @@ function Invoke-StabilityCheck {
   # --- 부팅 시간 (관리자 권한 필요) ---
   $boot = Get-EventsSafe 'Microsoft-Windows-Diagnostics-Performance/Operational' '' @(100) 10
   if ($null -eq $boot) {
-    if ($IsAdmin) { Add-Result $cat '부팅 시간' $S_NA '기록을 읽지 못했습니다.' '' }
-    else { Add-Result $cat '부팅 시간' $S_NA '관리자 권한이 있어야 확인할 수 있습니다.' '' }
+    if ($IsAdmin) { Add-Result $cat '부팅 시간' $S_NA (Txt '기록을 읽지 못했습니다.' 'Could not read the records.') '' }
+    else { Add-Result $cat '부팅 시간' $S_NA (Txt '관리자 권한이 있어야 확인할 수 있습니다.' 'Needs administrator rights to check.') '' }
   } elseif ($boot.Count -gt 0) {
     $secs = @()
     foreach ($ev in $boot) {
@@ -2518,10 +2631,10 @@ function Invoke-StabilityCheck {
     if ($secs.Count) {
       $recent = @($secs | Select-Object -First 5)
       $avg = [math]::Round((($recent | Measure-Object -Average).Average))
-      $f = ("최근 부팅 {0}초 (최근 {1}번 평균 {2}초, 메인보드 로고 이후 바탕 화면이 뜰 때까지)" -f $secs[0], $recent.Count, $avg)
-      $adv = '시작 프로그램을 줄이면 빨라집니다.'
-      if ($script:SystemDiskMedia -eq 'HDD') { $adv += ' 윈도우가 하드디스크(HDD)에 설치되어 있어, SSD로 옮기는 것이 가장 효과가 큽니다.' }
-      elseif ($script:SystemDiskMedia -ne 'SSD') { $adv += ' 윈도우가 하드디스크(HDD)에 있다면 SSD로 옮기는 것이 가장 효과가 큽니다.' }
+      $f = ((Txt "최근 부팅 {0}초 (최근 {1}번 평균 {2}초, 메인보드 로고 이후 바탕 화면이 뜰 때까지)" "Last boot {0} s (average of last {1}: {2} s, from the motherboard logo until the desktop appears)") -f $secs[0], $recent.Count, $avg)
+      $adv = (Txt '시작 프로그램을 줄이면 빨라집니다.' 'Reducing startup programs makes it faster.')
+      if ($script:SystemDiskMedia -eq 'HDD') { $adv += (Txt ' 윈도우가 하드디스크(HDD)에 설치되어 있어, SSD로 옮기는 것이 가장 효과가 큽니다.' ' Windows is installed on a hard disk (HDD), so moving it to an SSD helps the most.') }
+      elseif ($script:SystemDiskMedia -ne 'SSD') { $adv += (Txt ' 윈도우가 하드디스크(HDD)에 있다면 SSD로 옮기는 것이 가장 효과가 큽니다.' ' If Windows is on a hard disk (HDD), moving it to an SSD helps the most.') }
       if ($avg -gt 60) { Add-Result $cat '부팅 시간' $S_WARN $f $adv }
       elseif ($avg -gt 30) { Add-Result $cat '부팅 시간' $S_INFO $f $adv }
       else { Add-Result $cat '부팅 시간' $S_OK $f '' }
@@ -2541,7 +2654,7 @@ function Invoke-StabilityCheck {
       }
       $g = @($names | Group-Object | Sort-Object Count -Descending | Select-Object -First 5)
       if ($g.Count) {
-        Add-Result $cat '부팅을 늦춘 프로그램' $S_INFO ((($g | ForEach-Object { "{0} {1}회" -f $_.Name, $_.Count }) -join ', ')) '윈도우가 "평소보다 시작이 오래 걸렸다"고 기록한 프로그램입니다(윈도우·보안 구성 요소는 뺐습니다). 작업 관리자 → [시작 앱]에 있는 프로그램이고 꼭 필요하지 않다면 꺼 두세요. 업데이트 도우미(Google·NVIDIA 등)는 잠깐 실행되는 것이라 그대로 두셔도 됩니다. [시작 앱]에 보이지 않는 프로그램은 그 프로그램의 설정에서 "윈도우 시작 시 실행"을 끄거나, 쓰지 않는 프로그램이면 [설정 → 앱]에서 지우면 됩니다.'
+        Add-Result $cat '부팅을 늦춘 프로그램' $S_INFO ((($g | ForEach-Object { (Txt "{0} {1}회" "{0} {1} times") -f $_.Name, $_.Count }) -join ', ')) (Txt '윈도우가 "평소보다 시작이 오래 걸렸다"고 기록한 프로그램입니다(윈도우·보안 구성 요소는 뺐습니다). 작업 관리자 → [시작 앱]에 있는 프로그램이고 꼭 필요하지 않다면 꺼 두세요. 업데이트 도우미(Google·NVIDIA 등)는 잠깐 실행되는 것이라 그대로 두셔도 됩니다. [시작 앱]에 보이지 않는 프로그램은 그 프로그램의 설정에서 "윈도우 시작 시 실행"을 끄거나, 쓰지 않는 프로그램이면 [설정 → 앱]에서 지우면 됩니다.' 'Programs that Windows recorded as "took longer than usual to start" (Windows and security components excluded). If a program is in Task Manager → [Startup apps] and you do not really need it, turn it off. Update helpers (Google, NVIDIA, etc.) run only briefly, so you can leave them. For programs not shown in [Startup apps], turn off "Run when Windows starts" in that program''s settings, or uninstall it in [Settings → Apps] if you do not use it.')
       }
     }
   }
@@ -2553,10 +2666,10 @@ function Invoke-StabilityCheck {
 # 'on' / 'off' / 'unknown' (빠른 시작은 최대 절전이 켜져 있어야 동작)
 # VirtualizationBasedSecurityStatus: 0 꺼짐, 1 설정됨(동작 안 함), 2 동작 중
 function Get-HvciResult([bool]$Hvci, $VbsStatus) {
-  if ($Hvci) { return @{ Found = '켜짐'; Advice = '보안 기능입니다. 게임 성능이 약간 떨어질 수 있지만 보안을 위해 켜 두는 것을 권장하며, 끄는 것은 본인 판단입니다.' } }
-  if ($null -ne $VbsStatus -and [int]$VbsStatus -eq 2) { return @{ Found = '꺼짐 (가상화 기반 보안(VBS)은 켜짐)'; Advice = '메모리 무결성은 꺼져 있지만 그 바탕이 되는 가상화 기반 보안(VBS)은 켜져 있습니다. VBS도 게임 성능을 조금 낮출 수 있다는 보고가 있지만, 다른 보안 기능이 쓰고 있을 수 있어 끄는 것은 권장하지 않습니다.' } }
-  if ($null -ne $VbsStatus -and [int]$VbsStatus -eq 0) { return @{ Found = '꺼짐 (가상화 기반 보안(VBS)도 꺼짐)'; Advice = '' } }
-  return @{ Found = '꺼짐'; Advice = '' }
+  if ($Hvci) { return @{ Found = (Txt '켜짐' 'On'); Advice = (Txt '보안 기능입니다. 게임 성능이 약간 떨어질 수 있지만 보안을 위해 켜 두는 것을 권장하며, 끄는 것은 본인 판단입니다.' 'A security feature. It can lower game performance slightly, but keeping it on is recommended for security; turning it off is your call.') } }
+  if ($null -ne $VbsStatus -and [int]$VbsStatus -eq 2) { return @{ Found = (Txt '꺼짐 (가상화 기반 보안(VBS)은 켜짐)' 'Off (virtualization-based security (VBS) is on)'); Advice = (Txt '메모리 무결성은 꺼져 있지만 그 바탕이 되는 가상화 기반 보안(VBS)은 켜져 있습니다. VBS도 게임 성능을 조금 낮출 수 있다는 보고가 있지만, 다른 보안 기능이 쓰고 있을 수 있어 끄는 것은 권장하지 않습니다.' 'Memory integrity is off, but the virtualization-based security (VBS) it relies on is on. There are reports that VBS can also lower game performance slightly, but other security features may be using it, so turning it off is not recommended.') } }
+  if ($null -ne $VbsStatus -and [int]$VbsStatus -eq 0) { return @{ Found = (Txt '꺼짐 (가상화 기반 보안(VBS)도 꺼짐)' 'Off (virtualization-based security (VBS) is also off)'); Advice = '' } }
+  return @{ Found = (Txt '꺼짐' 'Off'); Advice = '' }
 }
 
 function Get-FastStartupState {
@@ -2572,23 +2685,23 @@ function Invoke-DeviceCheck {
   $cat = '장치 상태'
   $bad = @($AllPnp | Where-Object { [string]$_.Status -eq 'Error' -or [string]$_.Status -eq 'Degraded' })
   if ($bad.Count -eq 0) {
-    Add-Result $cat '장치 관리자' $S_OK '오류가 있는 장치가 없습니다.' ''
+    Add-Result $cat '장치 관리자' $S_OK (Txt '오류가 있는 장치가 없습니다.' 'No devices with errors.') ''
   } else {
     $names = (($bad | Select-Object -First 8 | ForEach-Object { if ($_.FriendlyName) { $_.FriendlyName } else { $_.InstanceId } }) -join ', ')
-    if ($bad.Count -gt 8) { $names += (' 외 {0}개' -f ($bad.Count - 8)) }
-    Add-Result $cat '장치 관리자' $S_WARN ("문제가 있는 장치 {0}개: {1}" -f $bad.Count, $names) '드라이버가 없거나 오류가 난 장치입니다(장치 관리자에서 노란 느낌표). 새로 조립한 PC라면 메인보드 제조사 홈페이지에서 칩셋·랜·오디오 드라이버를 설치하세요.'
-    Add-Raw '오류 장치' ($bad | Select-Object FriendlyName, Class, Status, InstanceId | Format-Table -AutoSize | Out-String -Width 250)
+    if ($bad.Count -gt 8) { $names += ((Txt ' 외 {0}개' ' and {0} more') -f ($bad.Count - 8)) }
+    Add-Result $cat '장치 관리자' $S_WARN ((Txt "문제가 있는 장치 {0}개: {1}" "{0} devices with problems: {1}") -f $bad.Count, $names) (Txt '드라이버가 없거나 오류가 난 장치입니다(장치 관리자에서 노란 느낌표). 새로 조립한 PC라면 메인보드 제조사 홈페이지에서 칩셋·랜·오디오 드라이버를 설치하세요.' 'These devices have a missing or failed driver (yellow exclamation mark in Device Manager). For a newly built PC, install the chipset, LAN and audio drivers from the motherboard maker''s website.')
+    Add-Raw (Txt '오류 장치' 'Error devices') ($bad | Select-Object FriendlyName, Class, Status, InstanceId | Format-Table -AutoSize | Out-String -Width 250)
   }
 
   # --- 재시작이 필요한 업데이트 ---
   $pending = @()
-  if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $pending += '윈도우 구성 요소' }
-  if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $pending += '윈도우 업데이트' }
-  Add-Link 'winupdate' '윈도우 업데이트 열기' 'ms-settings:windowsupdate' '윈도우 업데이트 설정 화면을 엽니다.' ''
+  if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $pending += (Txt '윈도우 구성 요소' 'Windows components') }
+  if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $pending += (Txt '윈도우 업데이트' 'Windows Update') }
+  Add-Link 'winupdate' (Txt '윈도우 업데이트 열기' 'Open Windows Update') 'ms-settings:windowsupdate' (Txt '윈도우 업데이트 설정 화면을 엽니다.' 'Opens the Windows Update settings page.') ''
   if ($pending.Count) {
-    Add-Result $cat '재시작 대기 중인 업데이트' $S_WARN ("다시 시작해야 끝나는 업데이트가 있습니다 ({0})." -f ($pending -join ', ')) '업데이트가 반쯤 적용된 상태라 느려지거나 불안정할 수 있습니다. 작업을 저장하고 PC를 [다시 시작]하세요.'
+    Add-Result $cat '재시작 대기 중인 업데이트' $S_WARN ((Txt "다시 시작해야 끝나는 업데이트가 있습니다 ({0})." "There are updates that finish after a restart ({0}).") -f ($pending -join ', ')) (Txt '업데이트가 반쯤 적용된 상태라 느려지거나 불안정할 수 있습니다. 작업을 저장하고 PC를 [다시 시작]하세요.' 'Updates are half applied, which can make the PC slow or unstable. Save your work and [Restart] the PC.')
   } else {
-    Add-Result $cat '재시작 대기 중인 업데이트' $S_OK '없음' ''
+    Add-Result $cat '재시작 대기 중인 업데이트' $S_OK (Txt '없음' 'None') ''
   }
 
   # --- 마지막 재시작 ---
@@ -2596,13 +2709,13 @@ function Invoke-DeviceCheck {
     $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
     $days = [math]::Floor(((Get-Date) - $os.LastBootUpTime).TotalDays)
     $fast = Get-FastStartupState
-    Add-Raw '빠른 시작' $fast
+    Add-Raw (Txt '빠른 시작' 'Fast startup') $fast
     if ($days -ge 14 -and $fast -ne 'on') {
-      Add-Result $cat '마지막 재시작' $S_INFO ("{0}일 전" -f $days) '2주 넘게 PC를 새로 시작하지 않은 상태입니다. 가끔은 [다시 시작]을 눌러 주면 쌓인 문제가 정리됩니다.'
+      Add-Result $cat '마지막 재시작' $S_INFO ((Txt "{0}일 전" "{0} days ago") -f $days) (Txt '2주 넘게 PC를 새로 시작하지 않은 상태입니다. 가끔은 [다시 시작]을 눌러 주면 쌓인 문제가 정리됩니다.' 'The PC has not been restarted for over 2 weeks. Pressing [Restart] now and then clears accumulated problems.')
     } elseif ($days -ge 14) {
-      Add-Result $cat '마지막 재시작' $S_INFO ("{0}일 전" -f $days) '윈도우의 "빠른 시작" 기능 때문에 [시스템 종료] 후 다시 켜도 완전히 새로 시작한 것이 아닙니다. 가끔은 [다시 시작]을 눌러 주면 쌓인 문제가 정리됩니다.'
+      Add-Result $cat '마지막 재시작' $S_INFO ((Txt "{0}일 전" "{0} days ago") -f $days) (Txt '윈도우의 "빠른 시작" 기능 때문에 [시스템 종료] 후 다시 켜도 완전히 새로 시작한 것이 아닙니다. 가끔은 [다시 시작]을 눌러 주면 쌓인 문제가 정리됩니다.' 'Because of the Windows "Fast startup" feature, [Shut down] and turning on again is not a full fresh start. Pressing [Restart] now and then clears accumulated problems.')
     } else {
-      Add-Result $cat '마지막 재시작' $S_INFO ("{0}일 전" -f $days) ''
+      Add-Result $cat '마지막 재시작' $S_INFO ((Txt "{0}일 전" "{0} days ago") -f $days) ''
     }
   } catch { }
 }
@@ -2624,40 +2737,40 @@ function Get-StatusRank([string]$s) {
 # Num 은 클수록 좋은 값.
 function Get-CompareFact([string]$Item, [string]$Found) {
   if ($Item -like 'SSD PCIe 연결: *') {
-    if ($Found -match '현재 x(\d+) \(PCIe (\d+)\.0\)') {
+    if ($Found -match '(?:현재|now) x(\d+) \(PCIe (\d+)\.0\)') {
       $w = [int]$Matches[1]; $g = [int]$Matches[2]
       return @{ Text = ("PCIe {0}.0 x{1}" -f $g, $w); Num = (Get-PcieBandwidth $g $w) }
     }
     return $null
   }
   if ($Item -like 'PCIe 연결: *') {
-    if ($Found -match '현재 x(\d+)') { $w = [int]$Matches[1]; return @{ Text = ("x{0}" -f $w); Num = $w } }
+    if ($Found -match '(?:현재|now) x(\d+)') { $w = [int]$Matches[1]; return @{ Text = ("x{0}" -f $w); Num = $w } }
     return $null
   }
   if ($Item -match '^모니터 \d+: ') {
-    if ($Found -match '(\d+)x(\d+), 현재 (\d+)Hz') { return @{ Text = ("{0}x{1} {2}Hz" -f $Matches[1], $Matches[2], $Matches[3]); Num = [int]$Matches[3] } }
+    if ($Found -match '(\d+)x(\d+), (?:현재|now) (\d+)Hz') { return @{ Text = ("{0}x{1} {2}Hz" -f $Matches[1], $Matches[2], $Matches[3]); Num = [int]$Matches[3] } }
     return $null
   }
   if ($Item -eq '채널(싱글/듀얼)') {
     $slots = ''
-    if ($Found -match '슬롯: (.+)$') { $slots = ' (' + (($Matches[1] -replace '\s*BANK\s*\d+', '').Trim()) + ')' }
-    if ($Found -match '듀얼') { return @{ Text = ('듀얼 채널' + $slots); Num = 2 } }
-    if ($Found -match '싱글') { return @{ Text = ('싱글 채널' + $slots); Num = 1 } }
+    if ($Found -match '(?:슬롯|Slots): (.+)$') { $slots = ' (' + (($Matches[1] -replace '\s*BANK\s*\d+', '').Trim()) + ')' }
+    if ($Found -match '듀얼|dual channel') { return @{ Text = ((Txt '듀얼 채널' 'dual channel') + $slots); Num = 2 } }
+    if ($Found -match '싱글|single channel') { return @{ Text = ((Txt '싱글 채널' 'single channel') + $slots); Num = 1 } }
     return $null
   }
   if ($Item -like '그래픽 드라이버 멈춤*' -or $Item -like '블루스크린*' -or $Item -like '갑자기 꺼짐*' -or $Item -like '하드웨어 오류 기록*') {
     # 세는 방법이 바뀌거나 30일이 지나 개수가 줄어도 '새로 생긴 기록'이 없으면 변화 없음으로 봄 (마지막 기록이 더 최근 = 나빠짐)
     # 예전 결과에는 날짜만 있으므로, 한쪽에 시각이 없으면 날짜끼리 비교 (Short)
-    if ($Found -match '가장 최근 (\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?') {
+    if ($Found -match '(?:가장 최근|latest) (\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?') {
       $y = $Matches[1]; $mo = $Matches[2]; $dd = $Matches[3]; $hh = $Matches[4]; $mi = $Matches[5]
-      $day = @{ Text = ("마지막 기록 {0}-{1}-{2}" -f $y, $mo, $dd); Num = -[double]($y + $mo + $dd); Level = 'day' }
-      if ($hh) { return @{ Text = ("마지막 기록 {0}-{1}-{2} {3}:{4}" -f $y, $mo, $dd, $hh, $mi); Num = -[double]($y + $mo + $dd + $hh + $mi); Level = 'min'; Short = $day } }
+      $day = @{ Text = ((Txt "마지막 기록 {0}-{1}-{2}" "last record {0}-{1}-{2}") -f $y, $mo, $dd); Num = -[double]($y + $mo + $dd); Level = 'day' }
+      if ($hh) { return @{ Text = ((Txt "마지막 기록 {0}-{1}-{2} {3}:{4}" "last record {0}-{1}-{2} {3}:{4}") -f $y, $mo, $dd, $hh, $mi); Num = -[double]($y + $mo + $dd + $hh + $mi); Level = 'min'; Short = $day } }
       return $day
     }
     return $null
   }
   if ($Item -like '램 속도*') {
-    if ($Found -match '현재 (\d+) MT/s') { return @{ Text = ("{0} MT/s" -f $Matches[1]); Num = [int]$Matches[1] } }
+    if ($Found -match '(?:현재|now at) (\d+) MT/s') { return @{ Text = ("{0} MT/s" -f $Matches[1]); Num = [int]$Matches[1] } }
     if ($Found -match '(\d+) MT/s로') { return @{ Text = ("{0} MT/s" -f $Matches[1]); Num = [int]$Matches[1] } }
     return $null
   }
@@ -2732,14 +2845,14 @@ function Read-BaselineJson([string]$Path) {
 function Get-Baseline {
   $hp = Get-HistoryPath
   if ($hp -and (Test-Path -LiteralPath $hp)) {
-    try { return (Read-BaselineJson $hp) } catch { Add-Raw '이전 기록 읽기 오류' $_.Exception.Message }
+    try { return (Read-BaselineJson $hp) } catch { Add-Raw (Txt '이전 기록 읽기 오류' 'Previous record read error') $_.Exception.Message }
   }
   $txt = $null
   try { $txt = Find-BaselineTxt } catch { }
   try {
     if ($txt) { return (Read-BaselineTxt $txt.FullName) }
   } catch {
-    Add-Raw '이전 결과 읽기 오류' $_.Exception.Message
+    Add-Raw (Txt '이전 결과 읽기 오류' 'Previous result read error') $_.Exception.Message
   }
   return $null
 }
@@ -2777,7 +2890,7 @@ function Compare-WithBaseline($Base) {
     } else {
       if ($ro -eq $rn) { continue }
       if ($oldFound.Length -le 40 -and $r.Found.Length -le 40) { $from = $oldFound; $to = $r.Found }
-      else { $from = $old.Status; $to = $r.Status }
+      else { $from = (Tk $old.Status); $to = (Tk $r.Status) }
       if ($rn -lt $ro) { $dir = '좋아짐' } else { $dir = '나빠짐' }
     }
     $list.Add([pscustomobject]@{ Dir = $dir; Category = $r.Category; Item = $r.Item; From = $from; To = $to })
@@ -2834,10 +2947,10 @@ function Get-DirClass([string]$d) {
 function Get-BaselineLabel {
   if (-not $Baseline) { return '' }
   $t = $Baseline.Time
-  if (-not $t) { $t = '날짜 모름' }
+  if (-not $t) { $t = (Txt '날짜 모름' 'unknown date') }
   $v = $Baseline.Version
-  if ($v) { return ("{0} 결과 (v{1})" -f $t, $v) }
-  return ("{0} 결과" -f $t)
+  if ($v) { return ((Txt "{0} 결과 (v{1})" "{0} result (v{1})") -f $t, $v) }
+  return ((Txt "{0} 결과" "{0} result") -f $t)
 }
 
 function Get-Counts {
@@ -2852,44 +2965,44 @@ function Get-Counts {
 
 function Get-CountsText {
   $c = Get-Counts
-  return (($c.Keys | ForEach-Object { "{0} {1}개" -f $_, $c[$_] }) -join ' · ')
+  return (($c.Keys | ForEach-Object { (Txt "{0} {1}개" "{0} {1}") -f (Tk $_), $c[$_] }) -join ' · ')
 }
 
 function Write-ConsoleReport {
   Write-Host ''
-  Write-Host '==================== 진단 결과 ====================' -ForegroundColor White
+  Write-Host (Txt '==================== 진단 결과 ====================' '==================== Results ====================') -ForegroundColor White
   Write-Host (Get-CountsText)
   foreach ($c in $CategoryOrder) {
     $items = @($Results | Where-Object { $_.Category -eq $c })
     if ($items.Count -eq 0) { continue }
     Write-Host ''
-    Write-Host ("■ " + $c) -ForegroundColor White
+    Write-Host ("■ " + (Tk $c)) -ForegroundColor White
     foreach ($r in $items) {
-      Write-Host ("  [{0}] " -f $r.Status) -ForegroundColor (Get-StatusColor $r.Status) -NoNewline
-      Write-Host ("{0}: {1}" -f $r.Item, $r.Found)
+      Write-Host ("  [{0}] " -f (Tk $r.Status)) -ForegroundColor (Get-StatusColor $r.Status) -NoNewline
+      Write-Host ("{0}: {1}" -f (Tk $r.Item), $r.Found)
       if ($r.Advice -and $r.Status -ne $S_OK) { Write-Host ("        → " + $r.Advice) -ForegroundColor DarkGray }
     }
   }
 
   Write-Host ''
-  Write-Host '==================== 지난번과 비교 ====================' -ForegroundColor White
+  Write-Host (Txt '==================== 지난번과 비교 ====================' '==================== Compared with last time ====================') -ForegroundColor White
   if (-not $Baseline) {
-    Write-Host '이전 결과가 없어 비교하지 않았습니다. 다음 실행부터 지난번과 비교해 보여 줍니다.' -ForegroundColor DarkGray
+    Write-Host (Txt '이전 결과가 없어 비교하지 않았습니다. 다음 실행부터 지난번과 비교해 보여 줍니다.' 'No previous result, so nothing was compared. From the next run, changes since last time will be shown.') -ForegroundColor DarkGray
   } else {
-    Write-Host ("기준: " + (Get-BaselineLabel)) -ForegroundColor DarkGray
+    Write-Host ((Txt "기준: " "Baseline: ") + (Get-BaselineLabel)) -ForegroundColor DarkGray
     if ($Changes.Count -eq 0) {
-      Write-Host '  지난번과 달라진 점이 없습니다.'
+      Write-Host (Txt '  지난번과 달라진 점이 없습니다.' '  No changes since last time.')
     } else {
       foreach ($c in $Changes) {
-        Write-Host ("  [{0}] " -f $c.Dir) -ForegroundColor (Get-DirColor $c.Dir) -NoNewline
-        Write-Host ("{0}: {1} → {2}" -f $c.Item, $c.From, $c.To)
+        Write-Host ("  [{0}] " -f (Tk $c.Dir)) -ForegroundColor (Get-DirColor $c.Dir) -NoNewline
+        Write-Host ("{0}: {1} → {2}" -f (Tk $c.Item), $c.From, $c.To)
       }
     }
   }
 }
 
 function Get-CardHtml($r) {
-  $h = '<div class="card ' + (Get-StatusClass $r.Status) + '"><div class="row"><span class="badge">' + (HtmlEnc $r.Status) + '</span><span class="item">' + (HtmlEnc $r.Item) + '</span></div>'
+  $h = '<div class="card ' + (Get-StatusClass $r.Status) + '"><div class="row"><span class="badge">' + (HtmlEnc (Tk $r.Status)) + '</span><span class="item">' + (HtmlEnc (Tk $r.Item)) + '</span></div>'
   $h += '<div class="found">' + (HtmlEnc $r.Found) + '</div>'
   if ($r.Advice) { $h += '<div class="advice">' + (HtmlEnc $r.Advice) + '</div>' }
   $h += '</div>'
@@ -2945,72 +3058,72 @@ a{color:var(--info)}
 
 function Build-Html {
   $sb = New-Object System.Text.StringBuilder
-  if ($IsAdmin) { $adminText = '관리자 권한으로 실행' } else { $adminText = '일반 권한으로 실행(일부 항목 확인 불가)' }
-  [void]$sb.Append('<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PC 진단 보고서</title><style>')
+  if ($IsAdmin) { $adminText = (Txt '관리자 권한으로 실행' 'Run with administrator rights') } else { $adminText = (Txt '일반 권한으로 실행(일부 항목 확인 불가)' 'Run without administrator rights (some items not checked)') }
+  [void]$sb.Append((Txt '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PC 진단 보고서</title><style>' '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PC Check report</title><style>'))
   [void]$sb.Append($ReportCss)
   [void]$sb.Append('</style></head><body><main>')
-  [void]$sb.Append('<h1>PC 진단 보고서</h1>')
-  [void]$sb.Append('<p class="meta">' + (HtmlEnc ("{0} · PC 진단 v{1} · {2}" -f $RunTime, $ScriptVersion, $adminText)) + '</p>')
+  [void]$sb.Append((Txt '<h1>PC 진단 보고서</h1>' '<h1>PC Check report</h1>'))
+  [void]$sb.Append('<p class="meta">' + (HtmlEnc ((Txt "{0} · PC 진단 v{1} · {2}" "{0} · PC Check v{1} · {2}") -f $RunTime, $ScriptVersion, $adminText)) + '</p>')
 
   $c = Get-Counts
   [void]$sb.Append('<div class="chips">')
   foreach ($k in $c.Keys) {
-    [void]$sb.Append('<span class="chip ' + (Get-StatusClass $k) + '">' + (HtmlEnc $k) + '<b>' + $c[$k] + '</b></span>')
+    [void]$sb.Append('<span class="chip ' + (Get-StatusClass $k) + '">' + (HtmlEnc (Tk $k)) + '<b>' + $c[$k] + '</b></span>')
   }
   [void]$sb.Append('</div>')
 
-  [void]$sb.Append('<h2>지난번과 비교</h2>')
+  [void]$sb.Append((Txt '<h2>지난번과 비교</h2>' '<h2>Compared with last time</h2>'))
   if (-not $Baseline) {
-    [void]$sb.Append('<p class="empty">이전 결과가 없어 비교하지 않았습니다. 다음 실행부터 지난번과 비교해 보여 줍니다.</p>')
+    [void]$sb.Append((Txt '<p class="empty">이전 결과가 없어 비교하지 않았습니다. 다음 실행부터 지난번과 비교해 보여 줍니다.</p>' '<p class="empty">No previous result, so nothing was compared. From the next run, changes since last time will be shown.</p>'))
   } else {
-    [void]$sb.Append('<p class="meta">기준: ' + (HtmlEnc (Get-BaselineLabel)) + '</p>')
+    [void]$sb.Append((Txt '<p class="meta">기준: ' '<p class="meta">Baseline: ') + (HtmlEnc (Get-BaselineLabel)) + '</p>')
     if ($Changes.Count -eq 0) {
-      [void]$sb.Append('<p class="empty">지난번과 달라진 점이 없습니다.</p>')
+      [void]$sb.Append((Txt '<p class="empty">지난번과 달라진 점이 없습니다.</p>' '<p class="empty">No changes since last time.</p>'))
     } else {
       foreach ($ch in $Changes) {
-        [void]$sb.Append('<div class="chg ' + (Get-DirClass $ch.Dir) + '"><span class="dir">' + (HtmlEnc $ch.Dir) + '</span><span class="citem">' + (HtmlEnc $ch.Item) + '</span><span class="ft">' + (HtmlEnc ("{0} → {1}" -f $ch.From, $ch.To)) + '</span></div>')
+        [void]$sb.Append('<div class="chg ' + (Get-DirClass $ch.Dir) + '"><span class="dir">' + (HtmlEnc (Tk $ch.Dir)) + '</span><span class="citem">' + (HtmlEnc (Tk $ch.Item)) + '</span><span class="ft">' + (HtmlEnc ("{0} → {1}" -f $ch.From, $ch.To)) + '</span></div>')
       }
     }
   }
 
-  [void]$sb.Append('<h2>PC 정보</h2><table class="sys">')
+  [void]$sb.Append((Txt '<h2>PC 정보</h2><table class="sys">' '<h2>PC information</h2><table class="sys">'))
   foreach ($k in $Sys.Keys) {
-    [void]$sb.Append('<tr><th>' + (HtmlEnc $k) + '</th><td>' + (HtmlEnc ([string]$Sys[$k])) + '</td></tr>')
+    [void]$sb.Append('<tr><th>' + (HtmlEnc (Tk $k)) + '</th><td>' + (HtmlEnc ([string]$Sys[$k])) + '</td></tr>')
   }
   [void]$sb.Append('</table>')
 
-  [void]$sb.Append('<h2>먼저 확인할 항목</h2>')
+  [void]$sb.Append((Txt '<h2>먼저 확인할 항목</h2>' '<h2>Check these first</h2>'))
   $top = @($Results | Where-Object { $_.Status -eq $S_BAD }) + @($Results | Where-Object { $_.Status -eq $S_WARN })
   if ($top.Count -eq 0) {
-    [void]$sb.Append('<p class="empty">문제나 확인이 필요한 항목이 없습니다.</p>')
+    [void]$sb.Append((Txt '<p class="empty">문제나 확인이 필요한 항목이 없습니다.</p>' '<p class="empty">No items with problems or needing a check.</p>'))
   } else {
     foreach ($r in $top) { [void]$sb.Append((Get-CardHtml $r)) }
   }
 
-  [void]$sb.Append('<h2>고칠 수 있는 항목</h2>')
+  [void]$sb.Append((Txt '<h2>고칠 수 있는 항목</h2>' '<h2>Items that can be fixed</h2>'))
   if ($FixItems.Count -eq 0) {
-    [void]$sb.Append('<p class="empty">이 프로그램이 바로 고칠 수 있는 항목이 없습니다.</p>')
+    [void]$sb.Append((Txt '<p class="empty">이 프로그램이 바로 고칠 수 있는 항목이 없습니다.</p>' '<p class="empty">There are no items this program can fix directly.</p>'))
   } else {
-    [void]$sb.Append('<p class="meta">이 보고서를 연 뒤 뜨는 "고치기" 창에서 고를 수 있습니다. [자동 최적화]는 초록색 "자동 최적화" 표시가 있는 안전한 항목만 바꿉니다. 바꾸기 전 원래 값을 저장하므로 되돌릴 수 있습니다.</p>')
+    [void]$sb.Append((Txt '<p class="meta">이 보고서를 연 뒤 뜨는 "고치기" 창에서 고를 수 있습니다. [자동 최적화]는 초록색 "자동 최적화" 표시가 있는 안전한 항목만 바꿉니다. 바꾸기 전 원래 값을 저장하므로 되돌릴 수 있습니다.</p>' '<p class="meta">You can choose them in the "Fix" window that opens after this report. [Auto optimize] changes only the safe items marked with the green "Auto optimize" tag. The original values are saved before any change, so you can undo.</p>'))
     foreach ($f in $FixItems) {
-      if ($f.Safe) { $tag = '<span class="ftag auto">자동 최적화</span>' } else { $tag = '<span class="ftag">직접 선택</span>' }
+      if ($f.Safe) { $tag = (Txt '<span class="ftag auto">자동 최적화</span>' '<span class="ftag auto">Auto optimize</span>') } else { $tag = (Txt '<span class="ftag">직접 선택</span>' '<span class="ftag">Choose yourself</span>') }
       $rbh = ''
-      if ($f.Reboot) { $rbh = '<span class="rb">재시작 필요</span>' }
+      if ($f.Reboot) { $rbh = (Txt '<span class="rb">재시작 필요</span>' '<span class="rb">Restart needed</span>') }
       [void]$sb.Append('<div class="fix">' + $tag + '<span class="citem">' + (HtmlEnc $f.Title) + '</span><span class="ft">' + (HtmlEnc ("{0} → {1}" -f $f.From, $f.To)) + '</span>' + $rbh + '</div>')
     }
   }
-  if ($FixNeedAdmin -gt 0) { [void]$sb.Append('<p class="meta">' + (HtmlEnc ("관리자 권한 없이 실행해서 {0}개 항목은 고치기 목록에서 빠졌습니다." -f $FixNeedAdmin)) + '</p>') }
+  if ($FixNeedAdmin -gt 0) { [void]$sb.Append('<p class="meta">' + (HtmlEnc ((Txt "관리자 권한 없이 실행해서 {0}개 항목은 고치기 목록에서 빠졌습니다." "Run without administrator rights, so {0} items were left out of the fix list.") -f $FixNeedAdmin)) + '</p>') }
 
-  [void]$sb.Append('<h2>전체 결과</h2>')
+  [void]$sb.Append((Txt '<h2>전체 결과</h2>' '<h2>All results</h2>'))
   foreach ($cat in $CategoryOrder) {
     $items = @($Results | Where-Object { $_.Category -eq $cat })
     if ($items.Count -eq 0) { continue }
-    [void]$sb.Append('<h3>' + (HtmlEnc $cat) + '</h3>')
+    [void]$sb.Append('<h3>' + (HtmlEnc (Tk $cat)) + '</h3>')
     foreach ($r in $items) { [void]$sb.Append((Get-CardHtml $r)) }
   }
 
-  [void]$sb.Append('<h2>드라이버·BIOS 확인</h2>')
-  [void]$sb.Append('<p class="meta">이 프로그램은 드라이버와 BIOS를 직접 설치하거나 바꾸지 않습니다. 아래 공식 페이지에서 확인하세요.</p>')
+  [void]$sb.Append((Txt '<h2>드라이버·BIOS 확인</h2>' '<h2>Driver and BIOS check</h2>'))
+  [void]$sb.Append((Txt '<p class="meta">이 프로그램은 드라이버와 BIOS를 직접 설치하거나 바꾸지 않습니다. 아래 공식 페이지에서 확인하세요.</p>' '<p class="meta">This program does not install or change drivers or the BIOS. Check on the official pages below.</p>'))
   $web = @($OpenLinks | Where-Object { ([string]$_.Target) -match '^https://' })
   if ($web.Count -gt 0) {
     [void]$sb.Append('<ul class="links">')
@@ -3024,70 +3137,70 @@ function Build-Html {
   if ($BiosInfo -and $BiosInfo.Version) {
     $bv = [string]$BiosInfo.Version
     if ($BiosInfo.Date) { $bv += (' (' + $BiosInfo.Date + ')') }
-    [void]$sb.Append('<p class="meta">지금 BIOS: ' + (HtmlEnc $bv) + '</p>')
+    [void]$sb.Append((Txt '<p class="meta">지금 BIOS: ' '<p class="meta">Current BIOS: ') + (HtmlEnc $bv) + '</p>')
   }
-  [void]$sb.Append('<div class="caution"><b>⚠ BIOS 주의사항</b><ul>')
-  foreach ($c in $BiosCaution) { [void]$sb.Append('<li>' + (HtmlEnc $c) + '</li>') }
+  [void]$sb.Append((Txt '<div class="caution"><b>⚠ BIOS 주의사항</b><ul>' '<div class="caution"><b>⚠ BIOS cautions</b><ul>'))
+  foreach ($c in (Get-BiosCaution)) { [void]$sb.Append('<li>' + (HtmlEnc $c) + '</li>') }
   [void]$sb.Append('</ul></div>')
 
-  [void]$sb.Append('<details><summary>원본 데이터 (문제 해결용)</summary><pre>')
+  [void]$sb.Append((Txt '<details><summary>원본 데이터 (문제 해결용)</summary><pre>' '<details><summary>Raw data (for troubleshooting)</summary><pre>'))
   [void]$sb.Append((HtmlEnc ($RawLog -join "`n")))
   [void]$sb.Append('</pre></details>')
-  [void]$sb.Append('<p class="foot">점검은 PC 설정을 바꾸지 않고 정보만 읽어서 만들었습니다. 설정은 점검 뒤에 뜨는 "고치기" 창에서 직접 고른 항목만 바뀌고, 바꾸기 전 값을 저장해 되돌릴 수 있습니다. BIOS와 드라이버는 직접 바꾸지 않습니다. "추정"이라고 적힌 항목은 확실하지 않을 수 있습니다.</p>')
+  [void]$sb.Append((Txt '<p class="foot">점검은 PC 설정을 바꾸지 않고 정보만 읽어서 만들었습니다. 설정은 점검 뒤에 뜨는 "고치기" 창에서 직접 고른 항목만 바뀌고, 바꾸기 전 값을 저장해 되돌릴 수 있습니다. BIOS와 드라이버는 직접 바꾸지 않습니다. "추정"이라고 적힌 항목은 확실하지 않을 수 있습니다.</p>' '<p class="foot">The check only read information without changing PC settings. Settings change only for items you choose in the "Fix" window after the check, and the previous values are saved so you can undo. Drivers and the BIOS are never changed directly. Items marked "estimated" may not be certain.</p>'))
   [void]$sb.Append('</main></body></html>')
   return $sb.ToString()
 }
 
 function Build-Txt {
   $sb = New-Object System.Text.StringBuilder
-  if ($IsAdmin) { $adminText = '예' } else { $adminText = '아니요' }
-  [void]$sb.AppendLine(("PC 진단 결과 (v{0})" -f $ScriptVersion))
-  [void]$sb.AppendLine(("생성: {0}, 관리자 권한: {1}" -f $RunTime, $adminText))
-  [void]$sb.AppendLine(("요약: {0}" -f (Get-CountsText)))
+  if ($IsAdmin) { $adminText = (Txt '예' 'Yes') } else { $adminText = (Txt '아니요' 'No') }
+  [void]$sb.AppendLine(((Txt "PC 진단 결과 (v{0})" "PC Check result (v{0})") -f $ScriptVersion))
+  [void]$sb.AppendLine(((Txt "생성: {0}, 관리자 권한: {1}" "Created: {0}, administrator rights: {1}") -f $RunTime, $adminText))
+  [void]$sb.AppendLine(((Txt "요약: {0}" "Summary: {0}") -f (Get-CountsText)))
   [void]$sb.AppendLine('')
-  [void]$sb.AppendLine('[지난번과 비교]')
+  [void]$sb.AppendLine((Txt '[지난번과 비교]' '[Compared with last time]'))
   if (-not $Baseline) {
-    [void]$sb.AppendLine('이전 결과가 없어 비교하지 않았습니다.')
+    [void]$sb.AppendLine((Txt '이전 결과가 없어 비교하지 않았습니다.' 'No previous result, so nothing was compared.'))
   } else {
-    [void]$sb.AppendLine(("기준: {0}" -f (Get-BaselineLabel)))
+    [void]$sb.AppendLine(((Txt "기준: {0}" "Baseline: {0}") -f (Get-BaselineLabel)))
     if ($Changes.Count -eq 0) {
-      [void]$sb.AppendLine('달라진 점 없음')
+      [void]$sb.AppendLine((Txt '달라진 점 없음' 'No changes'))
     } else {
-      foreach ($ch in $Changes) { [void]$sb.AppendLine(("  {0} - {1}: {2} → {3}" -f $ch.Dir, $ch.Item, $ch.From, $ch.To)) }
+      foreach ($ch in $Changes) { [void]$sb.AppendLine(("  {0} - {1}: {2} → {3}" -f (Tk $ch.Dir), (Tk $ch.Item), $ch.From, $ch.To)) }
     }
   }
   [void]$sb.AppendLine('')
-  [void]$sb.AppendLine('[PC 정보]')
-  foreach ($k in $Sys.Keys) { [void]$sb.AppendLine(("{0}: {1}" -f $k, $Sys[$k])) }
+  [void]$sb.AppendLine((Txt '[PC 정보]' '[PC information]'))
+  foreach ($k in $Sys.Keys) { [void]$sb.AppendLine(("{0}: {1}" -f (Tk $k), $Sys[$k])) }
   [void]$sb.AppendLine('')
-  [void]$sb.AppendLine('[결과]')
+  [void]$sb.AppendLine((Txt '[결과]' '[Results]'))
   foreach ($cat in $CategoryOrder) {
     $items = @($Results | Where-Object { $_.Category -eq $cat })
     if ($items.Count -eq 0) { continue }
-    [void]$sb.AppendLine(("■ {0}" -f $cat))
+    [void]$sb.AppendLine(("■ {0}" -f (Tk $cat)))
     foreach ($r in $items) {
-      [void]$sb.AppendLine(("  [{0}] {1}: {2}" -f $r.Status, $r.Item, $r.Found))
+      [void]$sb.AppendLine(("  [{0}] {1}: {2}" -f (Tk $r.Status), (Tk $r.Item), $r.Found))
       if ($r.Advice -and $r.Status -ne $S_OK) { [void]$sb.AppendLine(("      → {0}" -f $r.Advice)) }
     }
     [void]$sb.AppendLine('')
   }
-  [void]$sb.AppendLine('[고칠 수 있는 항목]')
-  if ($FixItems.Count -eq 0) { [void]$sb.AppendLine('  없음') }
+  [void]$sb.AppendLine((Txt '[고칠 수 있는 항목]' '[Items that can be fixed]'))
+  if ($FixItems.Count -eq 0) { [void]$sb.AppendLine((Txt '  없음' '  None')) }
   foreach ($f in $FixItems) {
-    if ($f.Safe) { $tag = '자동 최적화' } else { $tag = '직접 선택' }
+    if ($f.Safe) { $tag = (Txt '자동 최적화' 'Auto optimize') } else { $tag = (Txt '직접 선택' 'Choose yourself') }
     $rbt = ''
-    if ($f.Reboot) { $rbt = ' (재시작 필요)' }
+    if ($f.Reboot) { $rbt = (Txt ' (재시작 필요)' ' (restart needed)') }
     [void]$sb.AppendLine(("  - ({0}) {1}: {2} → {3}{4}" -f $tag, $f.Title, $f.From, $f.To, $rbt))
   }
-  if ($FixNeedAdmin -gt 0) { [void]$sb.AppendLine(("  (관리자 권한 없이 실행해서 {0}개 항목은 빠짐)" -f $FixNeedAdmin)) }
+  if ($FixNeedAdmin -gt 0) { [void]$sb.AppendLine(((Txt "  (관리자 권한 없이 실행해서 {0}개 항목은 빠짐)" "  ({0} items left out because it was run without administrator rights)") -f $FixNeedAdmin)) }
   [void]$sb.AppendLine('')
-  [void]$sb.AppendLine('[드라이버·BIOS 확인]')
+  [void]$sb.AppendLine((Txt '[드라이버·BIOS 확인]' '[Driver and BIOS check]'))
   foreach ($l in @($OpenLinks | Where-Object { ([string]$_.Target) -match '^https://' })) { [void]$sb.AppendLine(("  - {0}: {1}" -f $l.Title, $l.Target)) }
   [void]$sb.AppendLine('')
-  [void]$sb.AppendLine('[BIOS 주의사항]')
-  foreach ($c in $BiosCaution) { [void]$sb.AppendLine(("  - {0}" -f $c)) }
+  [void]$sb.AppendLine((Txt '[BIOS 주의사항]' '[BIOS cautions]'))
+  foreach ($c in (Get-BiosCaution)) { [void]$sb.AppendLine(("  - {0}" -f $c)) }
   [void]$sb.AppendLine('')
-  [void]$sb.AppendLine('[원본 데이터]')
+  [void]$sb.AppendLine((Txt '[원본 데이터]' '[Raw data]'))
   [void]$sb.AppendLine(($RawLog -join "`r`n"))
   return $sb.ToString()
 }
@@ -3132,6 +3245,8 @@ public class PcFixChoice {
 
 public static class PcFixUi {
     public static string FontName = "Malgun Gothic";
+    public static bool En = false;   // true = 영어 화면
+    static string T(string ko, string en) { return En ? en : ko; }
     public static float ScaleOverride = 0f;   // 시험용 (0 = 화면 배율을 그대로 씀)
     static bool inited = false;
     static float scale = 1f;
@@ -3202,7 +3317,7 @@ public static class PcFixUi {
             Process.Start(target);
             return true;
         } catch (Exception ex) {
-            TopBox(null, "열지 못했습니다: " + ex.Message, "PC 진단", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            TopBox(null, T("열지 못했습니다: ", "Could not open: ") + ex.Message, T("PC 진단", "PC Check"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             return false;
         }
     }
@@ -3212,9 +3327,9 @@ public static class PcFixUi {
         int n = 0;
         foreach (PcFixRow r in rows) {
             n++;
-            if (n > 14) { sb.AppendLine("- … 외 " + (rows.Count - 14) + "개"); break; }
+            if (n > 14) { sb.AppendLine(T("- … 외 " + (rows.Count - 14) + "개", "- … and " + (rows.Count - 14) + " more")); break; }
             sb.Append("- ").Append(r.Title).Append(": ").Append(r.From).Append(" → ").Append(r.To);
-            if (r.Reboot) sb.Append(" (재시작 후 적용)");
+            if (r.Reboot) sb.Append(T(" (재시작 후 적용)", " (applies after restart)"));
             sb.AppendLine();
         }
         return sb.ToString();
@@ -3235,7 +3350,7 @@ public static class PcFixUi {
         Button b = (Button)sender;
         PcFixLink l = (PcFixLink)b.Tag;
         if (!string.IsNullOrEmpty(l.Caution)) {
-            DialogResult d = TopBox(b.FindForm(), l.Caution + "\r\n\r\n위 내용을 읽었다면 [확인]을 눌러 페이지를 여세요.", "주의 - " + l.Title, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+            DialogResult d = TopBox(b.FindForm(), l.Caution + T("\r\n\r\n위 내용을 읽었다면 [확인]을 눌러 페이지를 여세요.", "\r\n\r\nIf you have read the above, press [OK] to open the page."), T("주의 - ", "Caution - ") + l.Title, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
             if (d != DialogResult.OK) return;
         }
         Open(l.Target);
@@ -3248,7 +3363,7 @@ public static class PcFixUi {
         PcFixChoice choice = new PcFixChoice();
 
         Form f = new Form();
-        f.Text = "PC 진단 - 고치기";
+        f.Text = T("PC 진단 - 고치기", "PC Check - Fix");
         f.Font = Fnt(9.75f, FontStyle.Regular);
         f.StartPosition = FormStartPosition.CenterScreen;
         f.Size = Fit(980, 700);
@@ -3292,20 +3407,20 @@ public static class PcFixUi {
         lv.HideSelection = false;
         lv.MultiSelect = false;
         lv.Dock = DockStyle.Fill;
-        lv.Columns.Add("분류", S(165));
-        lv.Columns.Add("항목", S(300));
-        lv.Columns.Add("지금", S(115));
-        lv.Columns.Add("바꾼 뒤", S(165));
-        lv.Columns.Add("자동 최적화", S(90));
-        lv.Columns.Add("재시작", S(60));
+        lv.Columns.Add(T("분류", "Category"), S(165));
+        lv.Columns.Add(T("항목", "Item"), S(300));
+        lv.Columns.Add(T("지금", "Now"), S(115));
+        lv.Columns.Add(T("바꾼 뒤", "After"), S(165));
+        lv.Columns.Add(T("자동 최적화", "Auto optimize"), S(En ? 115 : 90));
+        lv.Columns.Add(T("재시작", "Restart"), S(60));
         int safeCount = 0;
         foreach (PcFixRow r in rows) {
             ListViewItem it = new ListViewItem(r.Category);
             it.SubItems.Add(r.Title);
             it.SubItems.Add(r.From);
             it.SubItems.Add(r.To);
-            it.SubItems.Add(r.Safe ? "포함" : "-");
-            it.SubItems.Add(r.Reboot ? "필요" : "-");
+            it.SubItems.Add(r.Safe ? T("포함", "Included") : "-");
+            it.SubItems.Add(r.Reboot ? T("필요", "Needed") : "-");
             it.Checked = r.Safe;
             it.Tag = r;
             lv.Items.Add(it);
@@ -3320,20 +3435,20 @@ public static class PcFixUi {
         detail.Dock = DockStyle.Fill;
         detail.Margin = new Padding(0, 8, 0, 0);
         detail.Text = rows.Count > 0
-            ? "항목을 클릭하면 무엇이 바뀌는지 자세한 설명이 여기에 나옵니다."
-            : "지금 이 프로그램이 바로 고칠 수 있는 항목은 없습니다. 아래 버튼으로 드라이버·BIOS 확인 페이지는 열 수 있습니다.";
+            ? T("항목을 클릭하면 무엇이 바뀌는지 자세한 설명이 여기에 나옵니다.", "Click an item to see here what it changes.")
+            : T("지금 이 프로그램이 바로 고칠 수 있는 항목은 없습니다. 아래 버튼으로 드라이버·BIOS 확인 페이지는 열 수 있습니다.", "There are no items this program can fix directly right now. You can still open driver and BIOS check pages with the buttons below.");
         lv.SelectedIndexChanged += delegate {
             if (lv.SelectedItems.Count == 0) return;
             PcFixRow r = (PcFixRow)lv.SelectedItems[0].Tag;
             string s = r.Title + "  (" + r.From + " → " + r.To + ")\r\n" + r.Note;
-            if (r.Reboot) s += "\r\n※ PC를 다시 시작해야 적용됩니다.";
-            if (r.Safe) s += "\r\n※ 자동 최적화에 포함되는 안전한 항목입니다.";
+            if (r.Reboot) s += T("\r\n※ PC를 다시 시작해야 적용됩니다.", "\r\n※ Applies after restarting the PC.");
+            if (r.Safe) s += T("\r\n※ 자동 최적화에 포함되는 안전한 항목입니다.", "\r\n※ A safe item included in auto optimize.");
             detail.Text = s;
         };
         t.Controls.Add(detail, 0, 2);
 
         Label ll = new Label();
-        ll.Text = "확인·설정 열기  (공식 페이지나 윈도우 설정 화면만 엽니다. 드라이버·BIOS를 직접 설치하지 않습니다.)";
+        ll.Text = T("확인·설정 열기  (공식 페이지나 윈도우 설정 화면만 엽니다. 드라이버·BIOS를 직접 설치하지 않습니다.)", "Check / open settings  (opens only official pages or Windows settings; never installs drivers or the BIOS)");
         ll.AutoSize = true;
         ll.Margin = new Padding(0, 10, 0, 4);
         t.Controls.Add(ll, 0, 3);
@@ -3366,12 +3481,13 @@ public static class PcFixUi {
         bp.Dock = DockStyle.Fill;
         bp.WrapContents = false;
         bp.Margin = new Padding(0, 10, 0, 0);
-        Button bClose = Btn("닫기", false);
-        Button bApply = Btn("선택한 항목 적용", false);
-        Button bAuto = Btn("자동 최적화 (안전한 항목 " + safeCount + "개)", true);
-        Button bUndo = Btn("지난번 변경 되돌리기", false);
-        Button bNone = Btn("모두 해제", false);
-        Button bSafe = Btn("안전한 항목만 체크", false);
+        Button bClose = Btn(T("닫기", "Close"), false);
+        Button bApply = Btn(T("선택한 항목 적용", "Apply selected"), false);
+        Button bAuto = Btn(T("자동 최적화 (안전한 항목 " + safeCount + "개)", "Auto optimize (" + safeCount + " safe items)"), true);
+        Button bUndo = Btn(T("지난번 변경 되돌리기", "Undo last changes"), false);
+        Button bNone = Btn(T("모두 해제", "Clear all"), false);
+        Button bSafe = Btn(T("안전한 항목만 체크", "Check safe items only"), false);
+        Button bLang = Btn("Language / 언어", false);
         bApply.Enabled = rows.Count > 0;
         bAuto.Enabled = safeCount > 0;
         bNone.Enabled = rows.Count > 0;
@@ -3385,18 +3501,20 @@ public static class PcFixUi {
         bp.Controls.Add(gap);
         bp.Controls.Add(bNone);
         bp.Controls.Add(bSafe);
+        bp.Controls.Add(bLang);
         t.Controls.Add(bp, 0, 5);
 
         bClose.Click += delegate { f.Close(); };
+        bLang.Click += delegate { choice.Action = "lang"; f.Close(); };
         bNone.Click += delegate { foreach (ListViewItem it in lv.Items) it.Checked = false; };
         bSafe.Click += delegate { foreach (ListViewItem it in lv.Items) it.Checked = ((PcFixRow)it.Tag).Safe; };
 
         bAuto.Click += delegate {
             List<PcFixRow> sel = rows.FindAll(delegate (PcFixRow r) { return r.Safe; });
             if (sel.Count == 0) return;
-            string msg = "자동 최적화는 아래의 안전한 항목만 바꿉니다.\r\n\r\n" + ListText(sel)
-                + "\r\n바꾸기 전 원래 값을 저장해 두므로 나중에 [지난번 변경 되돌리기]로 되돌릴 수 있습니다.\r\n진행할까요?";
-            if (TopBox(f, msg, "자동 최적화", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) {
+            string msg = T("자동 최적화는 아래의 안전한 항목만 바꿉니다.\r\n\r\n", "Auto optimize changes only the safe items below.\r\n\r\n") + ListText(sel)
+                + T("\r\n바꾸기 전 원래 값을 저장해 두므로 나중에 [지난번 변경 되돌리기]로 되돌릴 수 있습니다.\r\n진행할까요?", "\r\nThe original values are saved first, so you can undo later with [Undo last changes].\r\nProceed?");
+            if (TopBox(f, msg, T("자동 최적화", "Auto optimize"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) {
                 choice.Action = "auto";
                 choice.Ids = sel.ConvertAll(delegate (PcFixRow r) { return r.Id; }).ToArray();
                 f.Close();
@@ -3407,12 +3525,12 @@ public static class PcFixUi {
             List<PcFixRow> sel = new List<PcFixRow>();
             foreach (ListViewItem it in lv.Items) if (it.Checked) sel.Add((PcFixRow)it.Tag);
             if (sel.Count == 0) {
-                TopBox(f, "바꿀 항목 왼쪽의 네모 칸에 체크한 뒤 눌러 주세요.", "선택한 항목 적용", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                TopBox(f, T("바꿀 항목 왼쪽의 네모 칸에 체크한 뒤 눌러 주세요.", "Check the box to the left of the items to change, then press this."), T("선택한 항목 적용", "Apply selected"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            string msg = "아래 " + sel.Count + "개 항목을 바꿉니다.\r\n\r\n" + ListText(sel)
-                + "\r\n바꾸기 전 원래 값을 저장해 두므로 나중에 [지난번 변경 되돌리기]로 되돌릴 수 있습니다.\r\n진행할까요?";
-            if (TopBox(f, msg, "선택한 항목 적용", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) {
+            string msg = T("아래 " + sel.Count + "개 항목을 바꿉니다.\r\n\r\n", "Changes the " + sel.Count + " items below.\r\n\r\n") + ListText(sel)
+                + T("\r\n바꾸기 전 원래 값을 저장해 두므로 나중에 [지난번 변경 되돌리기]로 되돌릴 수 있습니다.\r\n진행할까요?", "\r\nThe original values are saved first, so you can undo later with [Undo last changes].\r\nProceed?");
+            if (TopBox(f, msg, T("선택한 항목 적용", "Apply selected"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) {
                 choice.Action = "apply";
                 choice.Ids = sel.ConvertAll(delegate (PcFixRow r) { return r.Id; }).ToArray();
                 f.Close();
@@ -3420,8 +3538,8 @@ public static class PcFixUi {
         };
 
         bUndo.Click += delegate {
-            string msg = undoText + "\r\n\r\n진행할까요?";
-            if (TopBox(f, msg, "지난번 변경 되돌리기", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) {
+            string msg = undoText + T("\r\n\r\n진행할까요?", "\r\n\r\nProceed?");
+            if (TopBox(f, msg, T("지난번 변경 되돌리기", "Undo last changes"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) {
                 choice.Action = "undo";
                 f.Close();
             }
@@ -3432,11 +3550,85 @@ public static class PcFixUi {
         return choice;
     }
 
+    // 언어 고르기 (Language). 반환: "auto" / "ko" / "en", 취소하면 ""
+    public static string PickLanguage(string current) {
+        Init();
+        Form f = new Form();
+        f.Text = "Language / 언어";
+        f.Font = Fnt(10f, FontStyle.Regular);
+        f.FormBorderStyle = FormBorderStyle.FixedDialog;
+        f.MaximizeBox = false;
+        f.MinimizeBox = false;
+        f.StartPosition = FormStartPosition.CenterScreen;
+        f.TopMost = true;
+        f.AutoSize = true;
+        f.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        f.Padding = new Padding(12);
+
+        TableLayoutPanel t = new TableLayoutPanel();
+        t.AutoSize = true;
+        t.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        t.ColumnCount = 1;
+        t.RowCount = 6;
+        t.Location = new Point(12, 12);
+
+        Label l = new Label();
+        l.Text = "Choose the language for the next check.\r\n다음 점검부터 쓸 언어를 고르세요.";
+        l.AutoSize = true;
+        l.Margin = new Padding(3, 3, 3, 10);
+        RadioButton rAuto = new RadioButton();
+        rAuto.Text = "Automatic (Windows language) / 자동 (윈도우 언어)";
+        rAuto.AutoSize = true;
+        RadioButton rKo = new RadioButton();
+        rKo.Text = "한국어 (Korean)";
+        rKo.AutoSize = true;
+        RadioButton rEn = new RadioButton();
+        rEn.Text = "English (영어)";
+        rEn.AutoSize = true;
+        if (current == "ko") rKo.Checked = true; else if (current == "en") rEn.Checked = true; else rAuto.Checked = true;
+
+        Button ok = new Button();
+        ok.Text = "OK / 확인";
+        ok.AutoSize = true;
+        ok.MinimumSize = new Size(S(110), S(32));
+        Button cancel = new Button();
+        cancel.Text = "Cancel / 취소";
+        cancel.AutoSize = true;
+        cancel.MinimumSize = new Size(S(110), S(32));
+        FlowLayoutPanel bp = new FlowLayoutPanel();
+        bp.FlowDirection = FlowDirection.RightToLeft;
+        bp.AutoSize = true;
+        bp.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        bp.Anchor = AnchorStyles.Right;
+        bp.Margin = new Padding(0, 12, 0, 0);
+        bp.Controls.Add(cancel);
+        bp.Controls.Add(ok);
+        t.Controls.Add(l, 0, 0);
+        t.Controls.Add(rAuto, 0, 1);
+        t.Controls.Add(rKo, 0, 2);
+        t.Controls.Add(rEn, 0, 3);
+        t.Controls.Add(bp, 0, 4);
+        f.Controls.Add(t);
+        f.AcceptButton = ok;
+        f.CancelButton = cancel;
+
+        string result = "";
+        ok.Click += delegate {
+            if (rKo.Checked) result = "ko"; else if (rEn.Checked) result = "en"; else result = "auto";
+            f.Close();
+        };
+        cancel.Click += delegate { f.Close(); };
+        f.Shown += delegate { f.Activate(); };
+        f.ShowDialog();
+        f.Dispose();
+        return result;
+    }
+
     // 화면 설정을 바꾼 뒤 "유지할까요?" (시간이 지나면 자동으로 되돌림)
     public static bool ConfirmKeep(string text, int seconds) {
         Init();
         Form f = new Form();
-        f.Text = "PC 진단 - 화면 확인";
+        f.Text = T("PC 진단 - 화면 확인", "PC Check - Display check");
         f.Font = Fnt(10f, FontStyle.Regular);
         f.FormBorderStyle = FormBorderStyle.FixedDialog;
         f.MaximizeBox = false;
@@ -3468,11 +3660,11 @@ public static class PcFixUi {
         c.Font = Fnt(10f, FontStyle.Bold);
         c.Margin = new Padding(3, 3, 3, 12);
         Button keep = new Button();
-        keep.Text = "유지";
+        keep.Text = T("유지", "Keep");
         keep.AutoSize = true;
         keep.MinimumSize = new Size(S(120), S(36));
         Button back = new Button();
-        back.Text = "되돌리기";
+        back.Text = T("되돌리기", "Revert");
         back.AutoSize = true;
         back.MinimumSize = new Size(S(120), S(36));
         FlowLayoutPanel bp = new FlowLayoutPanel();
@@ -3492,13 +3684,13 @@ public static class PcFixUi {
 
         bool kept = false;
         int left = seconds;
-        c.Text = left + "초 뒤 원래대로 돌아갑니다.";
+        c.Text = T(left + "초 뒤 원래대로 돌아갑니다.", "Going back in " + left + " seconds.");
         System.Windows.Forms.Timer tm = new System.Windows.Forms.Timer();
         tm.Interval = 1000;
         tm.Tick += delegate {
             left--;
             if (left <= 0) { tm.Stop(); f.Close(); }
-            else c.Text = left + "초 뒤 원래대로 돌아갑니다.";
+            else c.Text = T(left + "초 뒤 원래대로 돌아갑니다.", "Going back in " + left + " seconds.");
         };
         keep.Click += delegate { kept = true; f.Close(); };
         back.Click += delegate { f.Close(); };
@@ -3588,7 +3780,7 @@ function Get-ActivePowerGuid {
 
 function Set-ActivePowerGuid([string]$Guid) {
   $o = @(powercfg /setactive $Guid 2>&1)
-  if ($LASTEXITCODE -ne 0) { throw ('powercfg 오류: ' + (($o | ForEach-Object { [string]$_ }) -join ' ')) }
+  if ($LASTEXITCODE -ne 0) { throw ((Txt 'powercfg 오류: ' 'powercfg error: ') + (($o | ForEach-Object { [string]$_ }) -join ' ')) }
 }
 
 function Get-TrimValue {
@@ -3600,7 +3792,7 @@ function Get-TrimValue {
 
 function Set-TrimValue([int]$Value) {
   $o = @(fsutil behavior set DisableDeleteNotify $Value 2>&1)
-  if ($LASTEXITCODE -ne 0) { throw ('fsutil 오류: ' + (($o | ForEach-Object { [string]$_ }) -join ' ')) }
+  if ($LASTEXITCODE -ne 0) { throw ((Txt 'fsutil 오류: ' 'fsutil error: ') + (($o | ForEach-Object { [string]$_ }) -join ' ')) }
 }
 
 function Get-TaskEnabled([string]$TaskPath, [string]$TaskName) {
@@ -3645,7 +3837,7 @@ function Set-AutoPagefile {
 }
 
 function Open-Target([string]$Target) {
-  try { Start-Process $Target -ErrorAction Stop } catch { Write-Host ('열지 못했습니다: ' + $_.Exception.Message) -ForegroundColor Yellow }
+  try { Start-Process $Target -ErrorAction Stop } catch { Write-Host ((Txt '열지 못했습니다: ' 'Could not open: ') + $_.Exception.Message) -ForegroundColor Yellow }
 }
 
 function Read-UserLine([string]$Prompt) {
@@ -3656,13 +3848,13 @@ function Read-UserLine([string]$Prompt) {
 
 # 시스템 복원 지점 (윈도우가 24시간에 1개만 허용하거나, 시스템 보호가 꺼져 있으면 만들어지지 않습니다)
 function New-RestorePointSafe {
-  if (-not $IsAdmin) { return '복원 지점: 관리자 권한이 없어 만들지 않았습니다. 대신 바꾼 항목의 원래 값을 저장해 두었습니다.' }
+  if (-not $IsAdmin) { return (Txt '복원 지점: 관리자 권한이 없어 만들지 않았습니다. 대신 바꾼 항목의 원래 값을 저장해 두었습니다.' 'Restore point: not created because there are no administrator rights. The original values of the changed items were saved instead.') }
   $out = ''
   try {
     $job = Start-Job -ScriptBlock {
       $w = @()
       try {
-        Checkpoint-Computer -Description 'PC 진단 고치기 전' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop -WarningVariable w -WarningAction SilentlyContinue
+        Checkpoint-Computer -Description (Txt 'PC 진단 고치기 전' 'Before PC Check fixes') -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop -WarningVariable w -WarningAction SilentlyContinue
         if (@($w).Count -gt 0) { 'WARN' } else { 'OK' }
       } catch { 'ERR ' + $_.Exception.Message }
     }
@@ -3674,10 +3866,10 @@ function New-RestorePointSafe {
     }
     Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
   } catch { $out = 'ERR ' + $_.Exception.Message }
-  if ($out -like 'OK*') { return '시스템 복원 지점을 만들었습니다.' }
-  if ($out -like 'WARN*') { return '최근 24시간 안에 만든 복원 지점이 있어 새로 만들지 않았습니다(윈도우 제한). 대신 바꾼 항목의 원래 값을 저장해 두었습니다.' }
-  if ($out -eq 'TIMEOUT') { return '복원 지점을 만드는 데 너무 오래 걸려 건너뛰었습니다. 대신 바꾼 항목의 원래 값을 저장해 두었습니다.' }
-  return '복원 지점을 만들지 못했습니다(시스템 보호가 꺼져 있을 수 있음). 대신 바꾼 항목의 원래 값을 저장해 두었습니다.'
+  if ($out -like 'OK*') { return (Txt '시스템 복원 지점을 만들었습니다.' 'Created a system restore point.') }
+  if ($out -like 'WARN*') { return (Txt '최근 24시간 안에 만든 복원 지점이 있어 새로 만들지 않았습니다(윈도우 제한). 대신 바꾼 항목의 원래 값을 저장해 두었습니다.' 'A restore point was already created in the last 24 hours, so a new one was not created (Windows limit). The original values of the changed items were saved instead.') }
+  if ($out -eq 'TIMEOUT') { return (Txt '복원 지점을 만드는 데 너무 오래 걸려 건너뛰었습니다. 대신 바꾼 항목의 원래 값을 저장해 두었습니다.' 'Creating the restore point took too long, so it was skipped. The original values of the changed items were saved instead.') }
+  return (Txt '복원 지점을 만들지 못했습니다(시스템 보호가 꺼져 있을 수 있음). 대신 바꾼 항목의 원래 값을 저장해 두었습니다.' 'Could not create a restore point (System Protection may be off). The original values of the changed items were saved instead.')
 }
 
 # 화면 설정을 바꾼 뒤 "유지할까요?" (시간 안에 답하지 않으면 원래대로)
@@ -3687,7 +3879,7 @@ function Confirm-KeepDisplay([string]$Text, [int]$Seconds = 15) {
   }
   Write-Host ''
   Write-Host $Text -ForegroundColor Yellow
-  Write-Host ("{0}초 안에 Y 키를 누르면 유지합니다. 누르지 않으면 원래대로 돌아갑니다." -f $Seconds) -ForegroundColor Yellow
+  Write-Host ((Txt "{0}초 안에 Y 키를 누르면 유지합니다. 누르지 않으면 원래대로 돌아갑니다." "Press the Y key within {0} seconds to keep it. If you do not, it goes back.") -f $Seconds) -ForegroundColor Yellow
   $end = (Get-Date).AddSeconds($Seconds)
   try {
     while ((Get-Date) -lt $end) {
@@ -3714,17 +3906,17 @@ function Get-FixUndoState($Item) {
     'Pagefile' { return @{ Kind = 'Reg'; States = @((Get-RegState $PagingPath 'PagingFiles')) } }
     'Display' {
       $m = Get-DisplayModeNow ([string]$p.Device)
-      if (-not $m) { throw '지금 화면 설정을 읽지 못했습니다.' }
+      if (-not $m) { throw (Txt '지금 화면 설정을 읽지 못했습니다.' 'Could not read the current display settings.') }
       return @{ Kind = 'Display'; Device = [string]$p.Device; Width = $m.Width; Height = $m.Height; Hz = $m.Hz }
     }
     'PowerPlan' {
       $g = Get-ActivePowerGuid
-      if (-not $g) { throw '지금 전원 관리 옵션을 읽지 못했습니다.' }
+      if (-not $g) { throw (Txt '지금 전원 관리 옵션을 읽지 못했습니다.' 'Could not read the current power plan.') }
       return @{ Kind = 'PowerPlan'; Guid = $g }
     }
     'Trim' {
       $v = Get-TrimValue
-      if ($null -eq $v) { throw '지금 TRIM 설정을 읽지 못했습니다.' }
+      if ($null -eq $v) { throw (Txt '지금 TRIM 설정을 읽지 못했습니다.' 'Could not read the current TRIM setting.') }
       return @{ Kind = 'Trim'; Value = [int]$v }
     }
     'Task' {
@@ -3736,7 +3928,7 @@ function Get-FixUndoState($Item) {
       return @{ Kind = 'NicProp'; Adapter = [string]$p.Adapter; Props = @($s.Props); Pm = [string]$s.Pm }
     }
   }
-  throw ('알 수 없는 항목 종류: ' + $Item.Kind)
+  throw ((Txt '알 수 없는 항목 종류: ' 'Unknown item kind: ') + $Item.Kind)
 }
 
 function Invoke-FixApplyOne($Item) {
@@ -3751,56 +3943,56 @@ function Invoke-FixApplyOne($Item) {
       $m = ConvertFrom-DxString ([string]$st.Value)
       $m[[string]$p.Key] = [string]$p.Value
       Set-RegValue $DxPrefPath $DxPrefName 'String' (ConvertTo-DxString $m)
-      return @{ Status = 'applied'; Message = '게임을 다시 켜면 적용됩니다.' }
+      return @{ Status = 'applied'; Message = (Txt '게임을 다시 켜면 적용됩니다.' 'Applies when you restart the game.') }
     }
     'Pagefile' {
       Set-AutoPagefile
-      return @{ Status = 'applied'; Message = 'PC를 다시 시작하면 적용됩니다.' }
+      return @{ Status = 'applied'; Message = (Txt 'PC를 다시 시작하면 적용됩니다.' 'Applies after restarting the PC.') }
     }
     'Display' {
       $dev = [string]$p.Device
       $old = Get-DisplayModeNow $dev
-      if (-not $old) { throw '지금 화면 설정을 읽지 못했습니다.' }
+      if (-not $old) { throw (Txt '지금 화면 설정을 읽지 못했습니다.' 'Could not read the current display settings.') }
       $w = [int]$p.Width; $h = [int]$p.Height; $hz = [int]$p.Hz
       if ($p.HzOnly) {
         # 주사율만 올림: 적용하는 시점의 해상도에서 가능한 최대값 (해상도 항목과 함께 골라도 꼬이지 않게)
         $w = $old.Width; $h = $old.Height
         $hz = Get-MaxHzAtRes $dev $w $h
-        if ($hz -le $old.Hz) { return @{ Status = 'skipped'; Message = '이미 최대 주사율이라 바꿀 필요가 없었습니다.' } }
+        if ($hz -le $old.Hz) { return @{ Status = 'skipped'; Message = (Txt '이미 최대 주사율이라 바꿀 필요가 없었습니다.' 'Already at the maximum refresh rate, so no change was needed.') } }
       }
       $t = Set-DisplayModeRaw $dev $w $h $hz 'test'
-      if ($t -ne 0) { return @{ Status = 'failed'; Message = ("이 모니터가 지원하지 않는 설정이라 바꾸지 않았습니다 (코드 {0})." -f $t) } }
+      if ($t -ne 0) { return @{ Status = 'failed'; Message = ((Txt "이 모니터가 지원하지 않는 설정이라 바꾸지 않았습니다 (코드 {0})." "Not changed because this monitor does not support the setting (code {0}).") -f $t) } }
       $bitsBefore = Get-DisplayBitsNow $dev
       # 먼저 저장하지 않고 잠깐만 바꿈. [유지]를 누르기 전에 전원을 꺼도 다시 켜면 원래 설정으로 돌아옴
       $r = Set-DisplayModeRaw $dev $w $h $hz 'temp'
-      if ($r -eq 1) { return @{ Status = 'skipped'; Message = '이 PC는 화면 설정을 바꾸려면 다시 시작해야 해서, 미리 보여 드릴 수 없어 바꾸지 않았습니다. 윈도우 디스플레이 설정에서 직접 바꿔 주세요.' } }
-      if ($r -ne 0) { return @{ Status = 'failed'; Message = ("화면 설정을 바꾸지 못했습니다 (코드 {0})." -f $r) } }
+      if ($r -eq 1) { return @{ Status = 'skipped'; Message = (Txt '이 PC는 화면 설정을 바꾸려면 다시 시작해야 해서, 미리 보여 드릴 수 없어 바꾸지 않았습니다. 윈도우 디스플레이 설정에서 직접 바꿔 주세요.' 'This PC needs a restart to change display settings, so it could not be previewed and was not changed. Please change it yourself in Windows display settings.') } }
+      if ($r -ne 0) { return @{ Status = 'failed'; Message = ((Txt "화면 설정을 바꾸지 못했습니다 (코드 {0})." "Could not change the display settings (code {0}).") -f $r) } }
       $bitsAfter = 0
       if ($bitsBefore -gt 0) { Start-Sleep -Milliseconds 800; $bitsAfter = Get-DisplayBitsNow $dev }
-      $text = ("{0}을(를) {1}x{2} {3}Hz로 바꿨습니다.`r`n화면이 잘 보이면 [유지]를 누르세요. 화면이 안 나오거나 이상하면 그냥 기다리면 원래대로 돌아갑니다." -f $Item.Title, $w, $h, $hz)
+      $text = ((Txt "{0}을(를) {1}x{2} {3}Hz로 바꿨습니다.`r`n화면이 잘 보이면 [유지]를 누르세요. 화면이 안 나오거나 이상하면 그냥 기다리면 원래대로 돌아갑니다." "Changed {0} to {1}x{2} {3}Hz.`r`nIf the screen looks fine, press [Keep]. If the screen is blank or looks wrong, just wait and it will go back.") -f $Item.Title, $w, $h, $hz)
       $depthMsg = ''
       if ($bitsBefore -gt 0 -and $bitsAfter -gt 0 -and $bitsAfter -lt $bitsBefore) {
-        $depthMsg = ("색 깊이가 {0}비트에서 {1}비트로 내려갔습니다." -f $bitsBefore, $bitsAfter)
-        $text += ("`r`n`r`n주의: {0} 색을 더 중요하게 여기면 [유지]를 누르지 마세요." -f $depthMsg)
+        $depthMsg = ((Txt "색 깊이가 {0}비트에서 {1}비트로 내려갔습니다." "The color depth dropped from {0}-bit to {1}-bit.") -f $bitsBefore, $bitsAfter)
+        $text += ((Txt "`r`n`r`n주의: {0} 색을 더 중요하게 여기면 [유지]를 누르지 마세요." "`r`n`r`nNote: {0} If color matters more to you, do not press [Keep].") -f $depthMsg)
       }
       if (Confirm-KeepDisplay $text 15) {
         $sv = Set-DisplayModeRaw $dev $w $h $hz 'save'
         if ($sv -eq 0 -or $sv -eq 1) { return @{ Status = 'applied'; Message = $depthMsg } }
         [void](Set-DisplayModeRaw $dev $old.Width $old.Height $old.Hz 'temp')
-        return @{ Status = 'failed'; Message = ("바꾼 화면 설정을 저장하지 못해 원래대로 돌렸습니다 (코드 {0})." -f $sv) }
+        return @{ Status = 'failed'; Message = ((Txt "바꾼 화면 설정을 저장하지 못해 원래대로 돌렸습니다 (코드 {0})." "Could not save the new display settings, so they were set back (code {0}).") -f $sv) }
       }
       $back = Set-DisplayModeRaw $dev $old.Width $old.Height $old.Hz 'temp'
-      if ($back -ne 0) { return @{ Status = 'failed'; Message = ("원래 화면 설정으로 바로 돌리지 못했습니다 (코드 {0}). 바뀐 설정은 저장하지 않았으니 PC를 다시 시작하면 원래대로 돌아옵니다." -f $back) } }
-      return @{ Status = 'reverted'; Message = '[유지]를 누르지 않아 원래대로 돌렸습니다.' }
+      if ($back -ne 0) { return @{ Status = 'failed'; Message = ((Txt "원래 화면 설정으로 바로 돌리지 못했습니다 (코드 {0}). 바뀐 설정은 저장하지 않았으니 PC를 다시 시작하면 원래대로 돌아옵니다." "Could not set the display back right away (code {0}). The change was not saved, so restarting the PC restores the original.") -f $back) } }
+      return @{ Status = 'reverted'; Message = (Txt '[유지]를 누르지 않아 원래대로 돌렸습니다.' 'Set back because [Keep] was not pressed.') }
     }
     'PowerPlan' {
       Set-ActivePowerGuid ([string]$p.Guid)
-      if ((Get-ActivePowerGuid) -ne ([string]$p.Guid).ToLower()) { throw '바꾼 뒤 확인해 보니 적용되지 않았습니다.' }
+      if ((Get-ActivePowerGuid) -ne ([string]$p.Guid).ToLower()) { throw (Txt '바꾼 뒤 확인해 보니 적용되지 않았습니다.' 'Checked after the change, but it was not applied.') }
       return @{ Status = 'applied'; Message = '' }
     }
     'Trim' {
       Set-TrimValue 0
-      if ((Get-TrimValue) -ne 0) { throw '바꾼 뒤 확인해 보니 적용되지 않았습니다.' }
+      if ((Get-TrimValue) -ne 0) { throw (Txt '바꾼 뒤 확인해 보니 적용되지 않았습니다.' 'Checked after the change, but it was not applied.') }
       return @{ Status = 'applied'; Message = '' }
     }
     'Task' {
@@ -3813,14 +4005,14 @@ function Invoke-FixApplyOne($Item) {
       $pm = ''
       if ($p.TurnOffPm) { $pm = 'Disabled' }
       Set-NicState ([string]$p.Adapter) $props $pm
-      return @{ Status = 'applied'; Message = '인터넷이 몇 초 끊겼다가 다시 연결됩니다.' }
+      return @{ Status = 'applied'; Message = (Txt '인터넷이 몇 초 끊겼다가 다시 연결됩니다.' 'The internet disconnects for a few seconds and reconnects.') }
     }
   }
-  throw ('알 수 없는 항목 종류: ' + $Item.Kind)
+  throw ((Txt '알 수 없는 항목 종류: ' 'Unknown item kind: ') + $Item.Kind)
 }
 
 function Invoke-FixUndoOne($Undo) {
-  if ($null -eq $Undo) { throw '되돌리기 정보가 없습니다.' }
+  if ($null -eq $Undo) { throw (Txt '되돌리기 정보가 없습니다.' 'No undo information.') }
   switch ([string]$Undo.Kind) {
     'Reg' {
       $states = @($Undo.States)
@@ -3833,7 +4025,7 @@ function Invoke-FixUndoOne($Undo) {
     }
     'Display' {
       $r = Set-DisplayModeRaw ([string]$Undo.Device) ([int]$Undo.Width) ([int]$Undo.Height) ([int]$Undo.Hz) 'save'
-      if ($r -ne 0 -and $r -ne 1) { throw ("화면 설정을 되돌리지 못했습니다 (코드 {0})." -f $r) }
+      if ($r -ne 0 -and $r -ne 1) { throw ((Txt "화면 설정을 되돌리지 못했습니다 (코드 {0})." "Could not undo the display settings (code {0}).") -f $r) }
       return
     }
     'PowerPlan' { Set-ActivePowerGuid ([string]$Undo.Guid); return }
@@ -3841,7 +4033,7 @@ function Invoke-FixUndoOne($Undo) {
     'Task'      { Set-TaskEnabled ([string]$Undo.TaskPath) ([string]$Undo.TaskName) ([bool]$Undo.Enabled); return }
     'NicProp'   { Set-NicState ([string]$Undo.Adapter) @($Undo.Props) ([string]$Undo.Pm); return }
   }
-  throw ('알 수 없는 되돌리기 종류: ' + $Undo.Kind)
+  throw ((Txt '알 수 없는 되돌리기 종류: ' 'Unknown undo kind: ') + $Undo.Kind)
 }
 
 # --- 백업 파일 ---
@@ -3874,7 +4066,7 @@ function Get-FixListText($Items) {
   $lines = @()
   foreach ($r in @($Items)) {
     $s = ("- {0}: {1} → {2}" -f $r.Title, $r.From, $r.To)
-    if ($r.Reboot) { $s += ' (재시작 후 적용)' }
+    if ($r.Reboot) { $s += (Txt ' (재시작 후 적용)' ' (applies after restart)') }
     $lines += $s
   }
   return ($lines -join "`r`n")
@@ -3882,9 +4074,9 @@ function Get-FixListText($Items) {
 
 function Get-UndoText($Undo) {
   if (-not $Undo) { return '' }
-  $lines = @(("{0}에 바꾼 {1}개 항목을 원래대로 되돌립니다." -f $Undo.Obj.Time, @($Undo.Items).Count))
+  $lines = @(((Txt "{0}에 바꾼 {1}개 항목을 원래대로 되돌립니다." "Undoes the {1} items changed at {0}.") -f $Undo.Obj.Time, @($Undo.Items).Count))
   foreach ($r in @($Undo.Items)) { $lines += ("- {0}: {1} → {2}" -f $r.Title, $r.To, $r.From) }
-  if (@($Undo.Items | Where-Object { $_.Reboot }).Count -gt 0) { $lines += '(일부 항목은 PC를 다시 시작해야 원래대로 돌아갑니다.)' }
+  if (@($Undo.Items | Where-Object { $_.Reboot }).Count -gt 0) { $lines += (Txt '(일부 항목은 PC를 다시 시작해야 원래대로 돌아갑니다.)' '(Some items return to the original only after restarting the PC.)') }
   return ($lines -join "`r`n")
 }
 
@@ -3892,14 +4084,14 @@ function Get-FixHeaderText {
   $safe = @($FixItems | Where-Object { $_.Safe }).Count
   $lines = @()
   if ($FixItems.Count -gt 0) {
-    $lines += ("점검에서 찾은 것 중 이 프로그램이 바꿔 줄 수 있는 항목이 {0}개 있습니다. 보고서를 먼저 읽어 보셔도 됩니다." -f $FixItems.Count)
-    $lines += ("[자동 최적화]는 '자동 최적화' 칸이 '포함'인 안전한 항목 {0}개만 바꿉니다. 원하는 것만 바꾸려면 체크한 뒤 [선택한 항목 적용]을 누르세요." -f $safe)
-    $lines += '바꾸기 전 원래 값을 저장하므로 [지난번 변경 되돌리기]로 언제든 되돌릴 수 있습니다. 아무것도 바꾸지 않으려면 [닫기]를 누르세요.'
+    $lines += ((Txt "점검에서 찾은 것 중 이 프로그램이 바꿔 줄 수 있는 항목이 {0}개 있습니다. 보고서를 먼저 읽어 보셔도 됩니다." "This program can change {0} of the items found in the check. You can read the report first.") -f $FixItems.Count)
+    $lines += ((Txt "[자동 최적화]는 '자동 최적화' 칸이 '포함'인 안전한 항목 {0}개만 바꿉니다. 원하는 것만 바꾸려면 체크한 뒤 [선택한 항목 적용]을 누르세요." "[Auto optimize] changes only the {0} safe items marked 'Included' in the 'Auto optimize' column. To change only what you want, check the items and press [Apply selected].") -f $safe)
+    $lines += (Txt '바꾸기 전 원래 값을 저장하므로 [지난번 변경 되돌리기]로 언제든 되돌릴 수 있습니다. 아무것도 바꾸지 않으려면 [닫기]를 누르세요.' 'The original values are saved before any change, so you can always undo with [Undo last changes]. To change nothing, press [Close].')
   } else {
-    $lines += '지금 이 프로그램이 바로 고칠 수 있는 항목은 없습니다. 아래 버튼으로 드라이버·BIOS 확인 페이지는 열 수 있습니다.'
+    $lines += (Txt '지금 이 프로그램이 바로 고칠 수 있는 항목은 없습니다. 아래 버튼으로 드라이버·BIOS 확인 페이지는 열 수 있습니다.' 'There are no items this program can fix directly right now. You can still open driver and BIOS check pages with the buttons below.')
   }
-  if ($FixNeedAdmin -gt 0) { $lines += ("(관리자 권한 없이 실행해서 {0}개 항목은 여기 나오지 않습니다. 관리자 권한으로 다시 실행하면 고를 수 있습니다.)" -f $FixNeedAdmin) }
-  if (-not $HkcuOk) { $lines += '(로그인한 계정과 다른 관리자 계정으로 실행되어, 게임 모드 같은 사용자별 설정은 여기 나오지 않습니다.)' }
+  if ($FixNeedAdmin -gt 0) { $lines += ((Txt "(관리자 권한 없이 실행해서 {0}개 항목은 여기 나오지 않습니다. 관리자 권한으로 다시 실행하면 고를 수 있습니다.)" "({0} items are not shown here because it was run without administrator rights. Run it again with administrator rights to choose them.)") -f $FixNeedAdmin) }
+  if (-not $HkcuOk) { $lines += (Txt '(로그인한 계정과 다른 관리자 계정으로 실행되어, 게임 모드 같은 사용자별 설정은 여기 나오지 않습니다.)' '(It was run with an administrator account different from the signed-in account, so per-user settings such as Game Mode are not shown here.)') }
   return ($lines -join "`r`n")
 }
 
@@ -3917,14 +4109,14 @@ function Test-YesAnswer([string]$a) { return ($a -match '^(y|yes|예|네|ㅛ)$')
 function Confirm-Console([string]$Text) {
   Write-Host ''
   Write-Host $Text
-  return (Test-YesAnswer (Read-UserLine '진행할까요? (Y = 예 / N = 아니요)'))
+  return (Test-YesAnswer (Read-UserLine (Txt '진행할까요? (Y = 예 / N = 아니요)' 'Proceed? (Y = yes / N = no)')))
 }
 
 function Show-FixConsole($Undo) {
   $links = Get-SortedLinks
   $undoText = Get-UndoText $Undo
   Write-Host ''
-  Write-Host '==================== 고치기 ====================' -ForegroundColor White
+  Write-Host (Txt '==================== 고치기 ====================' '==================== Fix ====================') -ForegroundColor White
   Write-Host (Get-FixHeaderText)
   Write-Host ''
   $i = 0
@@ -3933,41 +4125,41 @@ function Show-FixConsole($Undo) {
     $mark = '  '
     if ($f.Safe) { $mark = '★' }
     $rb = ''
-    if ($f.Reboot) { $rb = ' (재시작 후 적용)' }
+    if ($f.Reboot) { $rb = (Txt ' (재시작 후 적용)' ' (applies after restart)') }
     Write-Host ("  {0,2}. {1} {2}: {3} → {4}{5}" -f $i, $mark, $f.Title, $f.From, $f.To, $rb)
   }
-  if ($FixItems.Count -gt 0) { Write-Host '      ★ = 자동 최적화에 포함되는 안전한 항목' -ForegroundColor DarkGray }
+  if ($FixItems.Count -gt 0) { Write-Host (Txt '      ★ = 자동 최적화에 포함되는 안전한 항목' '      ★ = safe item included in auto optimize') -ForegroundColor DarkGray }
   $j = 0
   foreach ($l in $links) {
     $j++
     $w = ''
-    if ($l.Caution) { $w = ' (주의사항 먼저 표시)' }
+    if ($l.Caution) { $w = (Txt ' (주의사항 먼저 표시)' ' (shows cautions first)') }
     Write-Host ("  L{0}. {1}{2}" -f $j, $l.Title, $w)
   }
-  if ($undoText) { Write-Host '  U. 지난번 변경 되돌리기' }
+  if ($undoText) { Write-Host (Txt '  U. 지난번 변경 되돌리기' '  U. Undo last changes') }
   $safeIds = @($FixItems | Where-Object { $_.Safe } | ForEach-Object { [string]$_.Id })
   while ($true) {
     Write-Host ''
-    $ans = Read-UserLine '입력 (A = 자동 최적화 / 번호 = 직접 선택, 예: 1,3 / L1 = 열기 / U = 되돌리기 / 엔터 = 바꾸지 않고 끝내기)'
+    $ans = Read-UserLine (Txt '입력 (A = 자동 최적화 / 번호 = 직접 선택, 예: 1,3 / L1 = 열기 / U = 되돌리기 / 엔터 = 바꾸지 않고 끝내기)' 'Input (A = auto optimize / numbers = choose, e.g. 1,3 / L1 = open / U = undo / Enter = finish without changes)')
     if (-not $ans) { return @{ Action = 'close'; Ids = @() } }
     $u = $ans.ToUpper()
     if ($u -eq 'A' -or $u -eq 'ㅁ') {
-      if ($safeIds.Count -eq 0) { Write-Host '자동 최적화할 안전한 항목이 없습니다.' -ForegroundColor Yellow; continue }
+      if ($safeIds.Count -eq 0) { Write-Host (Txt '자동 최적화할 안전한 항목이 없습니다.' 'There are no safe items to auto optimize.') -ForegroundColor Yellow; continue }
       $sel = @($FixItems | Where-Object { $_.Safe })
-      if (Confirm-Console ("자동 최적화는 아래의 안전한 항목만 바꿉니다.`r`n" + (Get-FixListText $sel))) { return @{ Action = 'auto'; Ids = $safeIds } }
+      if (Confirm-Console ((Txt "자동 최적화는 아래의 안전한 항목만 바꿉니다.`r`n" "Auto optimize changes only the safe items below.`r`n") + (Get-FixListText $sel))) { return @{ Action = 'auto'; Ids = $safeIds } }
       continue
     }
     if ($u -eq 'U' -or $u -eq 'ㅕ') {
-      if (-not $undoText) { Write-Host '되돌릴 변경이 없습니다.' -ForegroundColor Yellow; continue }
+      if (-not $undoText) { Write-Host (Txt '되돌릴 변경이 없습니다.' 'There are no changes to undo.') -ForegroundColor Yellow; continue }
       if (Confirm-Console $undoText) { return @{ Action = 'undo'; Ids = @() } }
       continue
     }
     if ($u -match '^L\s*(\d+)$') {
       $n = [int]$Matches[1]
-      if ($n -lt 1 -or $n -gt $links.Count) { Write-Host '없는 번호입니다.' -ForegroundColor Yellow; continue }
+      if ($n -lt 1 -or $n -gt $links.Count) { Write-Host (Txt '없는 번호입니다.' 'No such number.') -ForegroundColor Yellow; continue }
       $l = $links[$n - 1]
       if ($l.Caution) {
-        if (-not (Confirm-Console ("[주의]`r`n" + $l.Caution))) { continue }
+        if (-not (Confirm-Console ((Txt "[주의]`r`n" "[Caution]`r`n") + $l.Caution))) { continue }
       }
       Open-Target ([string]$l.Target)
       continue
@@ -3980,9 +4172,9 @@ function Show-FixConsole($Undo) {
       $id = [string]$FixItems[$n - 1].Id
       if ($ids -notcontains $id) { $ids += $id }
     }
-    if ($bad -or $ids.Count -eq 0) { Write-Host '잘못 입력했습니다. 예: 1,3' -ForegroundColor Yellow; continue }
+    if ($bad -or $ids.Count -eq 0) { Write-Host (Txt '잘못 입력했습니다. 예: 1,3' 'Invalid input. Example: 1,3') -ForegroundColor Yellow; continue }
     $sel = @($FixItems | Where-Object { $ids -contains $_.Id })
-    if (Confirm-Console ("아래 {0}개 항목을 바꿉니다.`r`n{1}" -f $sel.Count, (Get-FixListText $sel))) { return @{ Action = 'apply'; Ids = $ids } }
+    if (Confirm-Console ((Txt "아래 {0}개 항목을 바꿉니다.`r`n{1}" "Changes the {0} items below.`r`n{1}") -f $sel.Count, (Get-FixListText $sel))) { return @{ Action = 'apply'; Ids = $ids } }
   }
 }
 
@@ -3990,11 +4182,11 @@ function Show-FixChooser($Undo) {
   $script:FixUiMode = 'console'
   if ($env:PCDIAG_FIXUI -ne 'console') {
     try {
-      if (-not ('PcFixUi' -as [type])) { Add-Type -TypeDefinition $FixUiCs -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing' -ErrorAction Stop }
+      Initialize-FixUi
       $rows = @()
       foreach ($f in $FixItems) {
         $r = New-Object PcFixRow
-        $r.Id = [string]$f.Id; $r.Category = [string]$f.Category; $r.Title = [string]$f.Title
+        $r.Id = [string]$f.Id; $r.Category = (Tk ([string]$f.Category)); $r.Title = [string]$f.Title
         $r.From = [string]$f.From; $r.To = [string]$f.To; $r.Note = [string]$f.Note
         $r.Safe = [bool]$f.Safe; $r.Reboot = [bool]$f.Reboot
         $rows += $r
@@ -4010,7 +4202,7 @@ function Show-FixChooser($Undo) {
       return @{ Action = [string]$c.Action; Ids = @($c.Ids) }
     } catch {
       $script:FixUiMode = 'console'
-      Write-Host ('고치기 창을 열지 못해 이 화면에서 진행합니다. (' + $_.Exception.Message + ')') -ForegroundColor Yellow
+      Write-Host ((Txt '고치기 창을 열지 못해 이 화면에서 진행합니다. (' 'Could not open the fix window, so continuing on this screen. (') + $_.Exception.Message + ')') -ForegroundColor Yellow
     }
   }
   return (Show-FixConsole $Undo)
@@ -4041,12 +4233,12 @@ function Invoke-FixBatch($Items, [string]$Mode) {
   $Items = Get-FixApplyOrder $Items
   $dir = Get-PcCheckDir
   if (-not $dir) {
-    Write-Host '원래 값을 저장할 폴더를 찾지 못해 아무것도 바꾸지 않았습니다.' -ForegroundColor Red
+    Write-Host (Txt '원래 값을 저장할 폴더를 찾지 못해 아무것도 바꾸지 않았습니다.' 'Could not find a folder to save the original values, so nothing was changed.') -ForegroundColor Red
     return @{ Path = ''; Items = $results; RestorePoint = '' }
   }
   $rp = ''
   if (@($Items | Where-Object { $_.System }).Count -gt 0) {
-    Write-Host '시스템 복원 지점을 만드는 중입니다 (1~2분 걸릴 수 있습니다)...' -ForegroundColor DarkGray
+    Write-Host (Txt '시스템 복원 지점을 만드는 중입니다 (1~2분 걸릴 수 있습니다)...' 'Creating a system restore point (may take 1-2 minutes)...') -ForegroundColor DarkGray
     $rp = New-RestorePointSafe
     Write-Host ('  ' + $rp) -ForegroundColor DarkGray
   }
@@ -4070,13 +4262,13 @@ function Invoke-FixBatch($Items, [string]$Mode) {
     catch {
       $readOk = $false
       $rec.Status = 'skipped'
-      $rec.Message = '원래 값을 읽지 못해 바꾸지 않았습니다: ' + $_.Exception.Message
+      $rec.Message = (Txt '원래 값을 읽지 못해 바꾸지 않았습니다: ' 'Not changed because the original value could not be read: ') + $_.Exception.Message
     }
     $backup.Items.Add($rec)
     $saved = Save-FixBackup $path $backup
     if ($readOk -and -not $saved) {
       $rec.Status = 'skipped'
-      $rec.Message = '원래 값을 저장하지 못해 바꾸지 않았습니다.'
+      $rec.Message = (Txt '원래 값을 저장하지 못해 바꾸지 않았습니다.' 'Not changed because the original value could not be saved.')
     }
     if ($rec.Status -eq 'pending') {
       try {
@@ -4091,10 +4283,10 @@ function Invoke-FixBatch($Items, [string]$Mode) {
       [void](Save-FixBackup $path $backup)
     }
     switch ($rec.Status) {
-      'applied'  { Write-Host '완료' -ForegroundColor Green }
-      'reverted' { Write-Host '원래대로 둠' -ForegroundColor Yellow }
-      'skipped'  { Write-Host '건너뜀' -ForegroundColor Yellow }
-      default    { Write-Host '실패' -ForegroundColor Red }
+      'applied'  { Write-Host (Txt '완료' 'Done') -ForegroundColor Green }
+      'reverted' { Write-Host (Txt '원래대로 둠' 'Left as before') -ForegroundColor Yellow }
+      'skipped'  { Write-Host (Txt '건너뜀' 'Skipped') -ForegroundColor Yellow }
+      default    { Write-Host (Txt '실패' 'Failed') -ForegroundColor Red }
     }
     if ($rec.Message) { Write-Host ('    ' + $rec.Message) -ForegroundColor DarkGray }
     $results.Add([pscustomobject]$rec)
@@ -4109,11 +4301,11 @@ function Show-FixSummary($Res) {
   $rev    = @($items | Where-Object { $_.Status -eq 'reverted' })
   $reboot = @($ok | Where-Object { $_.Reboot })
   $lines = @()
-  $lines += ("바꾼 항목 {0}개, 바꾸지 못한 항목 {1}개, 원래대로 둔 항목 {2}개" -f $ok.Count, $fail.Count, $rev.Count)
-  foreach ($f in $fail) { $lines += ("- 바꾸지 못함: {0} ({1})" -f $f.Title, $f.Message) }
-  if ($reboot.Count -gt 0) { $lines += ("PC를 다시 시작해야 적용되는 항목: " + (($reboot | ForEach-Object { $_.Title }) -join ', ')) }
+  $lines += ((Txt "바꾼 항목 {0}개, 바꾸지 못한 항목 {1}개, 원래대로 둔 항목 {2}개" "{0} items changed, {1} items not changed, {2} items left as before") -f $ok.Count, $fail.Count, $rev.Count)
+  foreach ($f in $fail) { $lines += ((Txt "- 바꾸지 못함: {0} ({1})" "- Not changed: {0} ({1})") -f $f.Title, $f.Message) }
+  if ($reboot.Count -gt 0) { $lines += ((Txt "PC를 다시 시작해야 적용되는 항목: " "Items that apply after restarting the PC: ") + (($reboot | ForEach-Object { $_.Title }) -join ', ')) }
   if ($Res.RestorePoint) { $lines += $Res.RestorePoint }
-  if ($ok.Count -gt 0 -and $Res.Path) { $lines += ("원래 값은 %LOCALAPPDATA%\PC-Check\{0} 에 저장했습니다. 다음에 실행하면 고치기 창의 [지난번 변경 되돌리기]로 되돌릴 수 있습니다." -f (Split-Path -Leaf $Res.Path)) }
+  if ($ok.Count -gt 0 -and $Res.Path) { $lines += ((Txt "원래 값은 %LOCALAPPDATA%\PC-Check\{0} 에 저장했습니다. 다음에 실행하면 고치기 창의 [지난번 변경 되돌리기]로 되돌릴 수 있습니다." "The original values were saved to %LOCALAPPDATA%\PC-Check\{0}. Next time, you can undo with [Undo last changes] in the fix window.") -f (Split-Path -Leaf $Res.Path)) }
   Write-Host ''
   foreach ($l in $lines) { Write-Host $l }
   $script:FixSummaryText = ($lines -join "`r`n")
@@ -4132,47 +4324,84 @@ function Invoke-FixUndo($Undo) {
       Invoke-FixUndoOne $r.Undo
       $r.Status = 'undone'
       $ok++
-      Write-Host '되돌림' -ForegroundColor Green
+      Write-Host (Txt '되돌림' 'Undone') -ForegroundColor Green
       if ($r.Reboot) { $reboot += [string]$r.Title }
     } catch {
       $fail++
-      $failLines += ("- 되돌리지 못함: {0} ({1})" -f $r.Title, $_.Exception.Message)
-      Write-Host ('실패: ' + $_.Exception.Message) -ForegroundColor Red
+      $failLines += ((Txt "- 되돌리지 못함: {0} ({1})" "- Could not undo: {0} ({1})") -f $r.Title, $_.Exception.Message)
+      Write-Host ((Txt '실패: ' 'Failed: ') + $_.Exception.Message) -ForegroundColor Red
     }
   }
   try {
     $Undo.Obj.Undone = ($fail -eq 0)
     $Undo.Obj | Add-Member -NotePropertyName 'UndoneTime' -NotePropertyValue (Get-Date -Format 'yyyy-MM-dd HH:mm') -Force
     [System.IO.File]::WriteAllText($Undo.Path, ($Undo.Obj | ConvertTo-Json -Depth 12), (New-Object System.Text.UTF8Encoding($true)))
-  } catch { Write-Host '되돌린 기록을 저장하지 못했습니다.' -ForegroundColor Yellow }
-  $lines = @(("되돌린 항목 {0}개, 되돌리지 못한 항목 {1}개" -f $ok, $fail)) + $failLines
-  if ($reboot.Count -gt 0) { $lines += ('PC를 다시 시작해야 원래대로 돌아가는 항목: ' + ($reboot -join ', ')) }
+  } catch { Write-Host (Txt '되돌린 기록을 저장하지 못했습니다.' 'Could not save the undo record.') -ForegroundColor Yellow }
+  $lines = @(((Txt "되돌린 항목 {0}개, 되돌리지 못한 항목 {1}개" "{0} items undone, {1} items could not be undone") -f $ok, $fail)) + $failLines
+  if ($reboot.Count -gt 0) { $lines += ((Txt 'PC를 다시 시작해야 원래대로 돌아가는 항목: ' 'Items that return to the original after restarting the PC: ') + ($reboot -join ', ')) }
   Write-Host ''
   foreach ($l in $lines) { Write-Host $l }
   $script:FixSummaryText = ($lines -join "`r`n")
   return ($ok -gt 0)
 }
 
+# 새 창으로 다시 실행할 때 넘길 언어 인수 (-Lang 을 직접 준 경우에만. 고치기 창에서 언어를 바꿨으면 저장한 설정을 따름)
+function Get-LangArgs {
+  if (-not $script:LangChanged -and ($Lang -eq 'ko' -or $Lang -eq 'en')) { return @('-Lang', $Lang) }
+  return @()
+}
+
+# 고치기 창(WinForms) 불러오기 + 화면 언어 맞추기
+function Initialize-FixUi {
+  if (-not ('PcFixUi' -as [type])) { Add-Type -TypeDefinition $FixUiCs -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing' -ErrorAction Stop }
+  [PcFixUi]::En = ($script:UiLang -eq 'en')
+}
+
+# 언어 바꾸기: 고르기 창(안 되면 콘솔) → settings.json 에 저장. 바꿨으면 $true
+function Invoke-LanguageChange {
+  $cur = Get-LangSetting
+  $pick = ''
+  $gui = $false
+  if ($env:PCDIAG_FIXUI -ne 'console') {
+    try { Initialize-FixUi; $pick = [string][PcFixUi]::PickLanguage($cur); $gui = $true } catch { $gui = $false }
+  }
+  if (-not $gui) {
+    Write-Host ''
+    Write-Host 'Language / 언어:  1 = Automatic (Windows language) / 자동,  2 = 한국어,  3 = English'
+    $a = Read-UserLine 'Number / 번호 (Enter = cancel / 취소)'
+    switch ([string]$a) { '1' { $pick = 'auto' } '2' { $pick = 'ko' } '3' { $pick = 'en' } default { $pick = '' } }
+  }
+  if (-not $pick) { return $false }
+  if (-not (Save-LangSetting $pick)) {
+    Write-Host 'Could not save the language setting. / 언어 설정을 저장하지 못했습니다.' -ForegroundColor Yellow
+    return $false
+  }
+  $script:LangChanged = $true
+  $script:UiLang = Resolve-Lang ''
+  if ($gui) { try { [PcFixUi]::En = ($script:UiLang -eq 'en') } catch { } }
+  return $true
+}
+
 function Start-Recheck {
   if (-not $PSCommandPath) { return $false }
   try {
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath), '-NoElevate')
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath), '-NoElevate') + (Get-LangArgs)
     Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -ErrorAction Stop | Out-Null
     return $true
   } catch {
-    Write-Host ('다시 점검을 시작하지 못했습니다: ' + $_.Exception.Message) -ForegroundColor Yellow
+    Write-Host ((Txt '다시 점검을 시작하지 못했습니다: ' 'Could not start the re-check: ') + $_.Exception.Message) -ForegroundColor Yellow
     return $false
   }
 }
 
 function Request-Recheck {
-  $msg = $script:FixSummaryText + "`r`n`r`n바뀐 결과를 보려면 다시 점검하세요. 지금 다시 점검할까요?`r`n(재시작이 필요한 항목은 PC를 다시 시작한 뒤 점검해야 바뀐 것으로 나옵니다.)"
+  $msg = $script:FixSummaryText + (Txt "`r`n`r`n바뀐 결과를 보려면 다시 점검하세요. 지금 다시 점검할까요?`r`n(재시작이 필요한 항목은 PC를 다시 시작한 뒤 점검해야 바뀐 것으로 나옵니다.)" "`r`n`r`nTo see the new results, run the check again. Check again now?`r`n(Items that need a restart show as changed only after you restart the PC and check again.)")
   $yes = $false
   if ($script:FixUiMode -eq 'gui') {
-    try { $yes = [bool][PcFixUi]::Ask('PC 진단 - 완료', $msg) } catch { $yes = $false }
+    try { $yes = [bool][PcFixUi]::Ask((Txt 'PC 진단 - 완료' 'PC Check - Done'), $msg) } catch { $yes = $false }
   } else {
     Write-Host ''
-    $yes = Test-YesAnswer (Read-UserLine '지금 다시 점검할까요? (Y = 예 / 엔터 = 아니요)')
+    $yes = Test-YesAnswer (Read-UserLine (Txt '지금 다시 점검할까요? (Y = 예 / 엔터 = 아니요)' 'Check again now? (Y = yes / Enter = no)'))
   }
   if (-not $yes) { return $false }
   return (Start-Recheck)
@@ -4184,35 +4413,42 @@ function Invoke-FixMode {
   $script:FixSummaryText = ''
   if ($IsManagedPc) {
     Write-Host ''
-    Write-Host '회사·학교 도메인에 가입된 PC라서 고치기 기능은 쓰지 않습니다. 설정 변경은 PC 관리자에게 문의하세요.' -ForegroundColor Yellow
+    Write-Host (Txt '회사·학교 도메인에 가입된 PC라서 고치기 기능은 쓰지 않습니다. 설정 변경은 PC 관리자에게 문의하세요.' 'This PC is joined to a company or school domain, so the fix features are not used. Ask your PC administrator to change settings.') -ForegroundColor Yellow
     return
   }
   $undo = $null
   try { $undo = Get-LatestFixBackup } catch { }
   $choice = Show-FixChooser $undo
   if ($script:FixUiMode -eq 'gui') { try { [PcFixUi]::FocusConsole() } catch { } }
+  if ($choice.Action -eq 'lang') {
+    if (Invoke-LanguageChange) {
+      $script:FixSummaryText = (Txt '언어를 바꿨습니다. 다음 점검부터 적용됩니다.' 'The language was changed. It applies from the next check.')
+      $script:Relaunched = [bool](Request-Recheck)
+    }
+    return
+  }
   $did = $false
   if ($choice.Action -eq 'auto' -or $choice.Action -eq 'apply') {
     $ids = @($choice.Ids)
     $sel = @($FixItems | Where-Object { $ids -contains $_.Id })
     if ($sel.Count -eq 0) { return }
     Write-Host ''
-    if ($choice.Action -eq 'auto') { Write-Host '==================== 자동 최적화 ====================' -ForegroundColor White }
-    else { Write-Host '==================== 선택한 항목 적용 ====================' -ForegroundColor White }
+    if ($choice.Action -eq 'auto') { Write-Host (Txt '==================== 자동 최적화 ====================' '==================== Auto optimize ====================') -ForegroundColor White }
+    else { Write-Host (Txt '==================== 선택한 항목 적용 ====================' '==================== Apply selected ====================') -ForegroundColor White }
     $res = Invoke-FixBatch $sel $choice.Action
     $did = Show-FixSummary $res
   } elseif ($choice.Action -eq 'undo' -and $undo) {
     Write-Host ''
-    Write-Host '==================== 지난번 변경 되돌리기 ====================' -ForegroundColor White
+    Write-Host (Txt '==================== 지난번 변경 되돌리기 ====================' '==================== Undo last changes ====================') -ForegroundColor White
     $did = Invoke-FixUndo $undo
   } else {
     Write-Host ''
-    Write-Host '아무것도 바꾸지 않았습니다.' -ForegroundColor DarkGray
+    Write-Host (Txt '아무것도 바꾸지 않았습니다.' 'Nothing was changed.') -ForegroundColor DarkGray
     return
   }
   if ($did) { $script:Relaunched = [bool](Request-Recheck) }
   elseif ($script:FixUiMode -eq 'gui' -and $script:FixSummaryText) {
-    try { [PcFixUi]::Info('PC 진단', $script:FixSummaryText) } catch { }
+    try { [PcFixUi]::Info((Txt 'PC 진단' 'PC Check'), $script:FixSummaryText) } catch { }
   }
 }
 
@@ -4222,32 +4458,35 @@ if ($env:PCDIAG_TESTMODE -eq '1') { return }
 # ============================================================
 # 실행
 # ============================================================
+# -SetLanguage: 언어만 고르고 끝냄 (점검하지 않음)
+if ($SetLanguage) { [void](Invoke-LanguageChange); exit }
+
 $IsAdmin = Test-IsAdmin
 if (-not $IsAdmin -and -not $NoElevate) {
   Write-Host ''
-  Write-Host '더 많은 항목을 확인하려면 관리자 권한이 필요합니다.' -ForegroundColor Yellow
-  Write-Host '잠시 후 뜨는 "사용자 계정 컨트롤" 창에서 [예]를 눌러 주세요.' -ForegroundColor Yellow
-  Write-Host '([아니요]를 누르면 관리자 권한 없이 가능한 항목만 확인합니다. 점검만으로는 설정이 바뀌지 않습니다.)' -ForegroundColor DarkGray
+  Write-Host (Txt '더 많은 항목을 확인하려면 관리자 권한이 필요합니다.' 'Administrator rights are needed to check more items.') -ForegroundColor Yellow
+  Write-Host (Txt '잠시 후 뜨는 "사용자 계정 컨트롤" 창에서 [예]를 눌러 주세요.' 'Please press [Yes] in the "User Account Control" window that appears shortly.') -ForegroundColor Yellow
+  Write-Host (Txt '([아니요]를 누르면 관리자 권한 없이 가능한 항목만 확인합니다. 점검만으로는 설정이 바뀌지 않습니다.)' '(If you press [No], only the items possible without administrator rights are checked. The check alone does not change any settings.)') -ForegroundColor DarkGray
   try {
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath), '-NoElevate')
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath), '-NoElevate') + (Get-LangArgs)
     Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argList -ErrorAction Stop | Out-Null
     exit
   } catch {
-    Write-Host '관리자 권한 없이 계속합니다.' -ForegroundColor Yellow
+    Write-Host (Txt '관리자 권한 없이 계속합니다.' 'Continuing without administrator rights.') -ForegroundColor Yellow
   }
 }
 
-try { $Host.UI.RawUI.WindowTitle = 'PC 진단' } catch { }
+try { $Host.UI.RawUI.WindowTitle = (Txt 'PC 진단' 'PC Check') } catch { }
 Write-Host ''
 Write-Host '====================================================' -ForegroundColor White
-Write-Host ("  PC 진단 v{0}" -f $ScriptVersion) -ForegroundColor White
-Write-Host '  점검하는 동안에는 PC 설정을 바꾸지 않고 정보만 읽습니다.' -ForegroundColor White
-Write-Host '  점검이 끝나면 고치기 창에서 직접 고른 항목만 바뀝니다.' -ForegroundColor White
+Write-Host ((Txt "  PC 진단 v{0}" "  PC Check v{0}") -f $ScriptVersion) -ForegroundColor White
+Write-Host (Txt '  점검하는 동안에는 PC 설정을 바꾸지 않고 정보만 읽습니다.' '  While checking, it only reads information and does not change PC settings.') -ForegroundColor White
+Write-Host (Txt '  점검이 끝나면 고치기 창에서 직접 고른 항목만 바뀝니다.' '  After the check, only the items you choose in the fix window are changed.') -ForegroundColor White
 Write-Host '====================================================' -ForegroundColor White
-if (-not $IsAdmin) { Write-Host '  (일반 권한으로 실행 중: TPM, SSD 수명, 부팅 시간 등 일부 항목은 확인하지 못합니다.)' -ForegroundColor DarkGray }
+if (-not $IsAdmin) { Write-Host (Txt '  (일반 권한으로 실행 중: TPM, SSD 수명, 부팅 시간 등 일부 항목은 확인하지 못합니다.)' '  (Running without administrator rights: some items such as TPM, SSD life and boot time cannot be checked.)') -ForegroundColor DarkGray }
 Write-Host ''
 
-try { $AllPnp = @(Get-PnpDevice -PresentOnly -ErrorAction Stop) } catch { Add-Raw 'Get-PnpDevice 오류' $_.Exception.Message }
+try { $AllPnp = @(Get-PnpDevice -PresentOnly -ErrorAction Stop) } catch { Add-Raw (Txt 'Get-PnpDevice 오류' 'Get-PnpDevice error') $_.Exception.Message }
 $PciDevices = @($AllPnp | Where-Object { [string]$_.InstanceId -like 'PCI\*' })
 
 $steps = @(
@@ -4267,22 +4506,22 @@ $steps = @(
 $i = 0
 foreach ($s in $steps) {
   $i++
-  Write-Host ("[{0}/{1}] {2} 확인 중..." -f $i, $steps.Count, $s.Name) -ForegroundColor DarkGray
+  Write-Host ((Txt "[{0}/{1}] {2} 확인 중..." "[{0}/{1}] Checking {2}...") -f $i, $steps.Count, (Tk $s.Name)) -ForegroundColor DarkGray
   try {
     & $s.Fn
   } catch {
-    Add-Result $s.Name ($s.Name + ' 전체') $S_NA ('확인 중 오류가 났습니다: ' + $_.Exception.Message) ''
-    Add-Raw ($s.Name + ' 오류') ($_ | Out-String)
+    Add-Result $s.Name ($s.Name + ' 전체') $S_NA ((Txt '확인 중 오류가 났습니다: ' 'An error occurred while checking: ') + $_.Exception.Message) ''
+    Add-Raw ($s.Name + (Txt ' 오류' ' error')) ($_ | Out-String)
   }
 }
 
 # 지난번 결과와 비교 (새 결과 파일을 쓰기 전에 읽어야 함)
-Write-Host '지난번 결과와 비교하는 중...' -ForegroundColor DarkGray
+Write-Host (Txt '지난번 결과와 비교하는 중...' 'Comparing with the last result...') -ForegroundColor DarkGray
 try {
   $Baseline = Get-Baseline
   $Changes  = Compare-WithBaseline $Baseline
 } catch {
-  Add-Raw '비교 오류' $_.Exception.Message
+  Add-Raw (Txt '비교 오류' 'Compare error') $_.Exception.Message
 }
 
 Write-ConsoleReport
@@ -4290,8 +4529,8 @@ Write-ConsoleReport
 $stamp  = Get-Date -Format 'yyyyMMdd_HHmm'
 $rf = Get-ReportFolder $PSScriptRoot
 $outDir = $rf.Dir
-$htmlPath = Join-Path $outDir ("PC진단_보고서_{0}.html" -f $stamp)
-$txtPath  = Join-Path $outDir ("PC진단_결과_{0}.txt" -f $stamp)
+$htmlPath = Join-Path $outDir ((Txt "PC진단_보고서_{0}.html" "PC-Check_Report_{0}.html") -f $stamp)
+$txtPath  = Join-Path $outDir ((Txt "PC진단_결과_{0}.txt" "PC-Check_Result_{0}.txt") -f $stamp)
 $enc = New-Object System.Text.UTF8Encoding($true)
 $htmlText = Build-Html
 $txtText  = Build-Txt
@@ -4299,8 +4538,8 @@ $saved = $false
 foreach ($tryDir in @($outDir, [Environment]::GetFolderPath('Desktop'))) {
   if ($saved -or -not $tryDir) { continue }
   try {
-    $htmlPath = Join-Path $tryDir ("PC진단_보고서_{0}.html" -f $stamp)
-    $txtPath  = Join-Path $tryDir ("PC진단_결과_{0}.txt" -f $stamp)
+    $htmlPath = Join-Path $tryDir ((Txt "PC진단_보고서_{0}.html" "PC-Check_Report_{0}.html") -f $stamp)
+    $txtPath  = Join-Path $tryDir ((Txt "PC진단_결과_{0}.txt" "PC-Check_Result_{0}.txt") -f $stamp)
     [System.IO.File]::WriteAllText($htmlPath, $htmlText, $enc)
     [System.IO.File]::WriteAllText($txtPath, $txtText, $enc)
     $saved = $true
@@ -4308,40 +4547,40 @@ foreach ($tryDir in @($outDir, [Environment]::GetFolderPath('Desktop'))) {
 }
 if (-not $saved) {
   $outDir   = $env:TEMP
-  $htmlPath = Join-Path $outDir ("PC진단_보고서_{0}.html" -f $stamp)
-  $txtPath  = Join-Path $outDir ("PC진단_결과_{0}.txt" -f $stamp)
+  $htmlPath = Join-Path $outDir ((Txt "PC진단_보고서_{0}.html" "PC-Check_Report_{0}.html") -f $stamp)
+  $txtPath  = Join-Path $outDir ((Txt "PC진단_결과_{0}.txt" "PC-Check_Result_{0}.txt") -f $stamp)
   [System.IO.File]::WriteAllText($htmlPath, $htmlText, $enc)
   [System.IO.File]::WriteAllText($txtPath, $txtText, $enc)
 }
 Save-History
 
 Write-Host ''
-Write-Host '보고서를 저장했습니다.' -ForegroundColor White
-Write-Host ("  보고서(HTML): {0}" -f $htmlPath)
-Write-Host ("  결과(TXT)   : {0}" -f $txtPath)
+Write-Host (Txt '보고서를 저장했습니다.' 'Report saved.') -ForegroundColor White
+Write-Host ((Txt "  보고서(HTML): {0}" "  Report (HTML): {0}") -f $htmlPath)
+Write-Host ((Txt "  결과(TXT)   : {0}" "  Result (TXT)  : {0}") -f $txtPath)
 if ($rf.InTemp) {
-  Write-Host '  (압축을 풀지 않고 실행한 것 같아, 찾기 쉽도록 결과를 바탕화면에 저장했습니다. 다음에는 압축을 먼저 풀고 실행하세요.)' -ForegroundColor Yellow
+  Write-Host (Txt '  (압축을 풀지 않고 실행한 것 같아, 찾기 쉽도록 결과를 바탕화면에 저장했습니다. 다음에는 압축을 먼저 풀고 실행하세요.)' '  (It seems it was run without extracting the zip, so the results were saved to the desktop where they are easy to find. Next time, extract the zip first.)') -ForegroundColor Yellow
 }
 Write-Host ''
-Write-Host 'AI(Claude, ChatGPT 등)나 커뮤니티에 물어볼 때는 TXT 파일을 메모장으로 열어 전부 복사(Ctrl+A, Ctrl+C)한 뒤 붙여넣으세요.' -ForegroundColor Yellow
-Write-Host '(TXT·HTML에는 와이파이 이름, 시리얼 번호, 사용자 이름, 컴퓨터 이름을 넣지 않았습니다.)' -ForegroundColor DarkGray
+Write-Host (Txt 'AI(Claude, ChatGPT 등)나 커뮤니티에 물어볼 때는 TXT 파일을 메모장으로 열어 전부 복사(Ctrl+A, Ctrl+C)한 뒤 붙여넣으세요.' 'When asking an AI (Claude, ChatGPT, etc.) or a community, open the TXT file in Notepad, copy everything (Ctrl+A, Ctrl+C) and paste it.') -ForegroundColor Yellow
+Write-Host (Txt '(TXT·HTML에는 와이파이 이름, 시리얼 번호, 사용자 이름, 컴퓨터 이름을 넣지 않았습니다.)' '(The TXT/HTML do not contain the Wi-Fi name, serial numbers, user name or computer name.)') -ForegroundColor DarkGray
 try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $htmlPath) } catch { }
 
 # ---------------- 고치기 ----------------
 if ($env:PCDIAG_NOFIX -ne '1') {
   Write-Host ''
   if ($FixItems.Count -gt 0) {
-    Write-Host ("고칠 수 있는 항목 {0}개 (자동 최적화 대상 {1}개)" -f $FixItems.Count, @($FixItems | Where-Object { $_.Safe }).Count) -ForegroundColor Yellow
+    Write-Host ((Txt "고칠 수 있는 항목 {0}개 (자동 최적화 대상 {1}개)" "{0} items can be fixed ({1} for auto optimize)") -f $FixItems.Count, @($FixItems | Where-Object { $_.Safe }).Count) -ForegroundColor Yellow
   }
-  Write-Host '잠시 후 고치기 창이 열립니다. 아무것도 바꾸지 않으려면 창에서 [닫기]를 누르세요.' -ForegroundColor White
+  Write-Host (Txt '잠시 후 고치기 창이 열립니다. 아무것도 바꾸지 않으려면 창에서 [닫기]를 누르세요.' 'The fix window opens shortly. To change nothing, press [Close] in the window.') -ForegroundColor White
   Start-Sleep -Seconds 2
-  try { Invoke-FixMode } catch { Write-Host ('고치기 중 오류가 났습니다: ' + $_.Exception.Message) -ForegroundColor Red }
+  try { Invoke-FixMode } catch { Write-Host ((Txt '고치기 중 오류가 났습니다: ' 'An error occurred while fixing: ') + $_.Exception.Message) -ForegroundColor Red }
 }
 if ($Relaunched) {
   Write-Host ''
-  Write-Host '새 창에서 다시 점검합니다. 이 창은 곧 닫힙니다.' -ForegroundColor White
+  Write-Host (Txt '새 창에서 다시 점검합니다. 이 창은 곧 닫힙니다.' 'Re-checking in a new window. This window will close soon.') -ForegroundColor White
   Start-Sleep -Seconds 2
   exit
 }
 Write-Host ''
-Read-Host '엔터를 누르면 이 창이 닫힙니다' | Out-Null
+Read-Host (Txt '엔터를 누르면 이 창이 닫힙니다' 'Press Enter to close this window') | Out-Null
