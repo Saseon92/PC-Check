@@ -19,10 +19,12 @@
   아무것도 바꾸지 않으려면 [닫기]를 누르세요.
 - 결과 파일에는 와이파이 이름, 시리얼 번호, 사용자 이름, 컴퓨터 이름이 들어가지 않습니다.
 - 질문할 때는 TXT 파일을 메모장으로 열어 전부 복사(Ctrl+A, Ctrl+C)해서 붙여넣으면 됩니다.
+  보고서 위쪽의 [요약 복사] 버튼을 누르면 짧은 요약만 복사됩니다. [문제·확인 필요만 보기]로 문제만 볼 수도 있습니다.
 - 화면과 결과는 한국어 또는 영어로 나옵니다. 처음에는 윈도우 언어를 따릅니다.
   언어를 바꾸려면 '고치기' 창 아래의 [Language / 언어] 버튼을 누르세요. 다음 점검부터 바뀝니다.
 
 [English]
 - Unzip, then double-click PC-Check-Start.bat. Press [Yes] in the "User Account Control" window to check more items.
 - The check itself changes nothing. In the fix window, only the items you choose are changed, and they can be undone.
+- In the report, [Copy summary] copies a short summary to paste to an AI or a community, and [Show only problems / checks] hides the OK items.
 - The language follows Windows at first. To change it, press [Language / 언어] at the bottom of the fix window.
