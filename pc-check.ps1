@@ -1169,7 +1169,7 @@ function Invoke-BasicCheck {
     } catch { Add-Raw (Txt '배터리 읽기 오류' 'Battery read error') $_.Exception.Message }
   }
 
-  Add-Raw '기본 정보' ("CPU={0} | Board={1} {2} | BIOS={3} {4} | Chassis={5} | PCSystemType={6} | Battery={7} | Chipset={8} CpuGen={9} ChipGen={10} CpuLimit={11}" -f `
+  Add-Raw (Txt '기본 정보' 'Basic info') ("CPU={0} | Board={1} {2} | BIOS={3} {4} | Chassis={5} | PCSystemType={6} | Battery={7} | Chipset={8} CpuGen={9} ChipGen={10} CpuLimit={11}" -f `
       $script:CpuName, $bb.Manufacturer, $bb.Product, $bios.SMBIOSBIOSVersion, $biosDate, ($chassis -join ','), $cs.PCSystemType, $bat.Count, $pf.Chipset, $pf.CpuGen, $pf.ChipGen, $pf.CpuLimit)
 }
 
