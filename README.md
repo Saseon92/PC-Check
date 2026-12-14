@@ -12,6 +12,8 @@ PC 상태를 읽어 쉬운 말로 보고서를 만들고, 원하는 설정만 �
 - Checks hardware and settings: CPU, RAM (speed, dual channel), GPU and PCIe link, disks (health, PCIe link, TRIM), display (resolution, refresh rate, color depth), power plan, game mode, network adapter and more.
 - HTML report in the browser plus a TXT result file.
   - **Show only problems** button, and a **Copy summary** button for pasting a short summary to an AI or a community.
+- Measures ping, jitter and packet loss from the PC to the router (the router address is not saved).
+- Lists Korean banking/government security programs that are running, and warns about MagicLine4NX versions 1.0.0.1–1.0.0.26, which have a known exploited vulnerability (reads the file version only).
 - **Compares with the last run** and shows what changed (better / worse).
 - **Fix window**: choose items yourself, or use "auto optimize" for safe items only.
   - Original values are backed up before any change, and every change can be undone.
