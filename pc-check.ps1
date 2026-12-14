@@ -20,7 +20,7 @@ param([switch]$NoElevate, [string]$Lang = '', [switch]$SetLanguage)
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
-$ScriptVersion         = '0.4.0'
+$ScriptVersion         = '0.4.1'
 $RunTime               = Get-Date -Format 'yyyy-MM-dd HH:mm'
 
 # ============================================================
@@ -2233,7 +2233,11 @@ function Invoke-NetworkCheck {
       elseif ($l -match '^\s*(Radio type|라디오 유형|무선 유형)\s*:\s*(.+?)\s*$') { $radio = $Matches[2] }
     }
   } catch { }
-  Add-Raw (Txt '와이파이 (이름·주소 제외)' 'Wi-Fi (name/address excluded)') ("Band={0} Channel={1} Radio={2}" -f $band, $chan, $radio)
+  if ($band -or $chan -or $radio) {
+    Add-Raw (Txt '와이파이 (이름·주소 제외)' 'Wi-Fi (name/address excluded)') ("Band={0} Channel={1} Radio={2}" -f $band, $chan, $radio)
+  } else {
+    Add-Raw (Txt '와이파이 (이름·주소 제외)' 'Wi-Fi (name/address excluded)') (Txt '연결 없음' 'not connected')
+  }
 
   foreach ($a in $adapters) {
     $desc   = [string]$a.InterfaceDescription
@@ -3054,6 +3058,33 @@ a{color:var(--info)}
 .caution b{color:var(--warn)}
 .caution ul{margin:8px 0 0;padding-left:20px}
 .caution li{margin:4px 0}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 0}
+.tools button{font:inherit;font-size:13px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+.tools button:hover{border-color:var(--info)}
+#tbMsg{font-size:13px;color:var(--ok)}
+#sumText{position:absolute;left:-9999px;top:0;width:10px;height:10px}
+body.only .card.ok,body.only .card.info,body.only .card.na{display:none}
+@media print{.tools{display:none}}
+'@
+
+# 보고서 안의 버튼 동작 (문제만 보기, 요약 복사). 인터넷으로 보내는 것은 없음.
+$ReportJs = @'
+(function(){
+var fb=document.getElementById('tbFilter'),cb=document.getElementById('tbCopy'),m=document.getElementById('tbMsg'),t=document.getElementById('sumText');
+if(!fb||!cb||!t)return;
+var onText=fb.textContent,only=false;
+fb.onclick=function(){
+only=!only;
+if(only){document.body.className='only';fb.textContent=fb.getAttribute('data-off');}else{document.body.className='';fb.textContent=onText;}
+var s=document.querySelectorAll('section.cat');
+for(var i=0;i<s.length;i++){var n=s[i].querySelectorAll('.card.bad,.card.warn').length;s[i].style.display=(only&&n==0)?'none':'';}
+};
+function done(ok){m.style.color=ok?'':'#c62828';m.textContent=cb.getAttribute(ok?'data-ok':'data-fail');}
+function oldCopy(){var r=false;try{t.focus();t.select();r=document.execCommand('copy');}catch(e){}done(r);}
+cb.onclick=function(){
+if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t.value).then(function(){done(true);},function(){oldCopy();});}else{oldCopy();}
+};
+})();
 '@
 
 function Build-Html {
@@ -3071,6 +3102,13 @@ function Build-Html {
     [void]$sb.Append('<span class="chip ' + (Get-StatusClass $k) + '">' + (HtmlEnc (Tk $k)) + '<b>' + $c[$k] + '</b></span>')
   }
   [void]$sb.Append('</div>')
+
+  # 보기 도구: 문제만 보기 / 요약 복사 (보고서 안에서만 동작, 외부로 보내는 것 없음)
+  $fOn  = HtmlEnc (Txt '문제·확인 필요만 보기' 'Show only problems / checks')
+  $fOff = HtmlEnc (Txt '모든 항목 보기' 'Show all items')
+  [void]$sb.Append('<div class="tools"><button type="button" id="tbFilter" data-off="' + $fOff + '">' + $fOn + '</button>')
+  [void]$sb.Append('<button type="button" id="tbCopy" data-ok="' + (HtmlEnc (Txt '복사했습니다. 붙여넣기(Ctrl+V) 하세요.' 'Copied. Paste it with Ctrl+V.')) + '" data-fail="' + (HtmlEnc (Txt '복사하지 못했습니다. TXT 파일을 열어 복사하세요.' 'Could not copy. Open the TXT file and copy from there.')) + '">' + (HtmlEnc (Txt '요약 복사 (AI·커뮤니티에 붙여넣기용)' 'Copy summary (to paste to an AI or a community)')) + '</button><span id="tbMsg"></span></div>')
+  [void]$sb.Append('<textarea id="sumText" readonly aria-hidden="true">' + (HtmlEnc (Get-SummaryText)) + '</textarea>')
 
   [void]$sb.Append((Txt '<h2>지난번과 비교</h2>' '<h2>Compared with last time</h2>'))
   if (-not $Baseline) {
@@ -3118,8 +3156,9 @@ function Build-Html {
   foreach ($cat in $CategoryOrder) {
     $items = @($Results | Where-Object { $_.Category -eq $cat })
     if ($items.Count -eq 0) { continue }
-    [void]$sb.Append('<h3>' + (HtmlEnc (Tk $cat)) + '</h3>')
+    [void]$sb.Append('<section class="cat"><h3>' + (HtmlEnc (Tk $cat)) + '</h3>')
     foreach ($r in $items) { [void]$sb.Append((Get-CardHtml $r)) }
+    [void]$sb.Append('</section>')
   }
 
   [void]$sb.Append((Txt '<h2>드라이버·BIOS 확인</h2>' '<h2>Driver and BIOS check</h2>'))
@@ -3147,7 +3186,37 @@ function Build-Html {
   [void]$sb.Append((HtmlEnc ($RawLog -join "`n")))
   [void]$sb.Append('</pre></details>')
   [void]$sb.Append((Txt '<p class="foot">점검은 PC 설정을 바꾸지 않고 정보만 읽어서 만들었습니다. 설정은 점검 뒤에 뜨는 "고치기" 창에서 직접 고른 항목만 바뀌고, 바꾸기 전 값을 저장해 되돌릴 수 있습니다. BIOS와 드라이버는 직접 바꾸지 않습니다. "추정"이라고 적힌 항목은 확실하지 않을 수 있습니다.</p>' '<p class="foot">The check only read information without changing PC settings. Settings change only for items you choose in the "Fix" window after the check, and the previous values are saved so you can undo. Drivers and the BIOS are never changed directly. Items marked "estimated" may not be certain.</p>'))
-  [void]$sb.Append('</main></body></html>')
+  [void]$sb.Append('</main><script>' + $ReportJs + '</script></body></html>')
+  return $sb.ToString()
+}
+
+# 요약 글 (보고서의 [요약 복사] 버튼용): 정상 항목과 원본 데이터를 뺀 짧은 글
+function Get-SummaryText {
+  $sb = New-Object System.Text.StringBuilder
+  if ($IsAdmin) { $adminText = (Txt '예' 'Yes') } else { $adminText = (Txt '아니요' 'No') }
+  [void]$sb.AppendLine(((Txt "PC 진단 요약 (v{0}, {1}, 관리자 권한: {2})" "PC Check summary (v{0}, {1}, administrator rights: {2})") -f $ScriptVersion, $RunTime, $adminText))
+  [void]$sb.AppendLine(((Txt "요약: {0}" "Summary: {0}") -f (Get-CountsText)))
+  [void]$sb.AppendLine('')
+  [void]$sb.AppendLine((Txt '[PC 정보]' '[PC information]'))
+  foreach ($k in $Sys.Keys) { [void]$sb.AppendLine(("{0}: {1}" -f (Tk $k), $Sys[$k])) }
+  [void]$sb.AppendLine('')
+  [void]$sb.AppendLine((Txt '[정상이 아닌 항목]' '[Items that are not OK]'))
+  $n = 0
+  foreach ($st in @($S_BAD, $S_WARN, $S_NA, $S_INFO)) {
+    foreach ($r in @($Results | Where-Object { $_.Status -eq $st })) {
+      [void]$sb.AppendLine(("[{0}] {1} / {2}: {3}" -f (Tk $r.Status), (Tk $r.Category), (Tk $r.Item), $r.Found))
+      if ($r.Advice -and ($st -eq $S_BAD -or $st -eq $S_WARN)) { [void]$sb.AppendLine(("    → {0}" -f $r.Advice)) }
+      $n++
+    }
+  }
+  if ($n -eq 0) { [void]$sb.AppendLine((Txt '없음' 'None')) }
+  if ($Baseline -and $Changes.Count -gt 0) {
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine((Txt '[지난번과 달라진 점]' '[Changes since last time]'))
+    foreach ($ch in $Changes) { [void]$sb.AppendLine(("{0} - {1}: {2} → {3}" -f (Tk $ch.Dir), (Tk $ch.Item), $ch.From, $ch.To)) }
+  }
+  [void]$sb.AppendLine('')
+  [void]$sb.AppendLine((Txt '(자세한 원본 데이터는 결과 TXT 파일에 있습니다. 와이파이 이름·시리얼 번호·사용자 이름·컴퓨터 이름은 넣지 않았습니다.)' '(Detailed raw data is in the result TXT file. The Wi-Fi name, serial numbers, user name and computer name are not included.)'))
   return $sb.ToString()
 }
 
@@ -4192,6 +4261,19 @@ function Show-FixChooser($Undo) {
         $rows += $r
       }
       $links = @()
+      # 방금 만든 보고서·결과 파일 다시 열기 (점검 결과 파일만 엶)
+      $rpH = [string](Get-Variable -Name htmlPath -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
+      $rpT = [string](Get-Variable -Name txtPath -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
+      if ($rpH -and (Test-Path -LiteralPath $rpH)) {
+        $k = New-Object PcFixLink
+        $k.Title = (Txt '보고서 다시 열기' 'Open the report again'); $k.Target = $rpH; $k.Note = $rpH
+        $links += $k
+      }
+      if ($rpT -and (Test-Path -LiteralPath $rpT)) {
+        $k = New-Object PcFixLink
+        $k.Title = (Txt '결과 TXT 열기 (AI에 붙여넣기용)' 'Open the result TXT (to paste to an AI)'); $k.Target = $rpT; $k.Note = $rpT
+        $links += $k
+      }
       foreach ($l in (Get-SortedLinks)) {
         $k = New-Object PcFixLink
         $k.Title = [string]$l.Title; $k.Target = [string]$l.Target; $k.Note = [string]$l.Note; $k.Caution = [string]$l.Caution
