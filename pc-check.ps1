@@ -20,7 +20,7 @@ param([switch]$NoElevate, [string]$Lang = '', [switch]$SetLanguage)
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
-$ScriptVersion         = '0.4.2'
+$ScriptVersion         = '0.4.3'
 $RunTime               = Get-Date -Format 'yyyy-MM-dd HH:mm'
 
 # ============================================================
@@ -611,7 +611,7 @@ function Get-PlatformInfo([string]$Product, [string]$Cpu) {
 # PCIe 세대·레인 수로 이론상 최대 속도(GB/s)
 function Get-PcieBandwidth($Gen, $Width) {
   $per = 0
-  switch ([int]$Gen) { 1 { $per = 0.25 } 2 { $per = 0.5 } 3 { $per = 0.985 } 4 { $per = 1.969 } 5 { $per = 3.938 } }
+  switch ([int]$Gen) { 1 { $per = 0.25 } 2 { $per = 0.5 } 3 { $per = 0.985 } 4 { $per = 1.969 } 5 { $per = 3.938 } 6 { $per = 7.563 } }
   return [math]::Round($per * [int]$Width, 1)
 }
 
@@ -1893,7 +1893,8 @@ function Invoke-PowerGameCheck {
   $guid = $null
   if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $guid = $Matches[1].ToLower() }
   $pname = ''
-  if ($out -match '\(([^)]+)\)\s*$') { $pname = $Matches[1] }
+  # 이름에 괄호가 들어간 직접 만든 옵션(예: '고성능 (게임용)')도 통째로 읽도록 GUID 뒤 첫 괄호부터 끝 괄호까지
+  if ($out -match '[0-9a-fA-F]{12}\s*\((.+)\)\s*$') { $pname = $Matches[1] }
   $kind = 'custom'
   switch ($guid) {
     '381b4222-f694-41f0-9685-ff5bb260df2e' { $kind = 'balanced' }
@@ -4078,10 +4079,13 @@ function New-RestorePointSafe {
   if (-not $IsAdmin) { return (Txt '복원 지점: 관리자 권한이 없어 만들지 않았습니다. 대신 바꾼 항목의 원래 값을 저장해 두었습니다.' 'Restore point: not created because there are no administrator rights. The original values of the changed items were saved instead.') }
   $out = ''
   try {
-    $job = Start-Job -ScriptBlock {
+    # 백그라운드 작업(Start-Job)은 새 PowerShell이라 이 스크립트의 함수(Txt 등)를 모름 → 설명 글을 넘겨줌
+    $rpDesc = (Txt 'PC 진단 고치기 전' 'Before PC Check fixes')
+    $job = Start-Job -ArgumentList $rpDesc -ScriptBlock {
+      param([string]$d)
       $w = @()
       try {
-        Checkpoint-Computer -Description (Txt 'PC 진단 고치기 전' 'Before PC Check fixes') -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop -WarningVariable w -WarningAction SilentlyContinue
+        Checkpoint-Computer -Description $d -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop -WarningVariable w -WarningAction SilentlyContinue
         if (@($w).Count -gt 0) { 'WARN' } else { 'OK' }
       } catch { 'ERR ' + $_.Exception.Message }
     }
