@@ -20,7 +20,7 @@ param([switch]$NoElevate, [string]$Lang = '', [switch]$SetLanguage)
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
-$ScriptVersion         = '0.4.1'
+$ScriptVersion         = '0.4.2'
 $RunTime               = Get-Date -Format 'yyyy-MM-dd HH:mm'
 
 # ============================================================
@@ -103,6 +103,8 @@ $EnKeys = @{
   '하드웨어 오류 기록(WHEA)' = 'Hardware error records (WHEA)'; '그래픽 드라이버 멈춤(최근 30일)' = 'Graphics driver hangs (last 30 days)'
   '부팅 시간' = 'Boot time'; '부팅을 늦춘 프로그램' = 'Programs that slowed boot'; '장치 관리자' = 'Device Manager'
   '재시작 대기 중인 업데이트' = 'Updates waiting for restart'; '마지막 재시작' = 'Last restart'
+  '공유기까지 핑' = 'Ping to router'; '은행·공공기관 보안 프로그램' = 'Korean banking/government security programs'
+  'MagicLine4NX 버전' = 'MagicLine4NX version'
 }
 $EnKeyRules = @(
   @('^모니터 (\d+): (.+)$', 'Monitor $1: $2'),
@@ -774,6 +776,7 @@ public class PcDiagDisplayInfo {
     public int MaxHzAny;
     public string AllRatesAtCurrentRes;
     public int BitsPerColor;   // 지금 색 깊이(색마다 비트 수: 8, 10 ...). 0 = 모름
+    public bool Primary;       // 주 모니터 (윈도우 설정의 '이 디스플레이를 주 모니터로 만들기')
 }
 
 public static class PcDiagDisplay {
@@ -930,6 +933,7 @@ public static class PcDiagDisplay {
             info.Width = cur.dmPelsWidth;
             info.Height = cur.dmPelsHeight;
             info.CurrentHz = cur.dmDisplayFrequency;
+            info.Primary = ((ad.StateFlags & 0x4) != 0);
             int bpc;
             if (bitsMap.TryGetValue(ad.DeviceName, out bpc)) info.BitsPerColor = bpc;
 
@@ -1228,9 +1232,12 @@ function Invoke-DisplayCheck {
     if ($bpc -gt 0) { $found += ((Txt ", 색 깊이 {0}비트" ", color depth {0}-bit") -f $bpc) }
     if ($conn) { $found += (Txt ", 연결: $conn" ", connection: $conn") }
     $found += ((Txt ", 그래픽: {0}" ", graphics: {0}") -f $d.AdapterName)
+    $isPrimary = $false
+    try { $isPrimary = [bool]$d.Primary } catch { }
+    if ($displays.Count -gt 1 -and $isPrimary) { $found += (Txt ', 주 모니터' ', main display') }
 
-    $rawLines += ("{0} | {1} | {2}x{3} cur={4} maxAtRes={5} maxAny={6} rates=[{7}] conn={8} native={9} bpc={10} id={11}" -f `
-        $d.DeviceName, $mName, $d.Width, $d.Height, $d.CurrentHz, $d.MaxHzAtCurrentRes, $d.MaxHzAny, $d.AllRatesAtCurrentRes, $conn, ($nat -join 'x'), $bpc, $d.MonitorId)
+    $rawLines += ("{0} | {1} | {2}x{3} cur={4} maxAtRes={5} maxAny={6} rates=[{7}] conn={8} native={9} bpc={10} primary={11} id={12}" -f `
+        $d.DeviceName, $mName, $d.Width, $d.Height, $d.CurrentHz, $d.MaxHzAtCurrentRes, $d.MaxHzAny, $d.AllRatesAtCurrentRes, $conn, ($nat -join 'x'), $bpc, $isPrimary, $d.MonitorId)
 
     if (Test-IsIntegratedGpuName ([string]$d.AdapterName)) { $onIgpu += (Tk $label) }
     if ($d.MaxHzAtCurrentRes -gt $script:MaxMonitorHz) { $script:MaxMonitorHz = [int]$d.MaxHzAtCurrentRes }
@@ -2039,6 +2046,47 @@ $KnownApps = @(
   @{ L = (Txt 'NVIDIA 오버레이' 'NVIDIA overlay');                     P = @('NVIDIA Overlay', 'NVIDIA Share'); NotStartup = $true; Tip = (Txt 'NVIDIA 오버레이는 [시작 앱]에서 끄는 것이 아니라, NVIDIA 앱(또는 GeForce Experience) 설정에서 "게임 내 오버레이"를 끄면 꺼집니다. 녹화·인스턴트 리플레이·성능 표시를 쓰지 않는다면 꺼도 됩니다.' 'The NVIDIA overlay is not turned off in [Startup apps]; turn off "In-game overlay" in the NVIDIA app (or GeForce Experience) settings. You can turn it off if you do not use recording, instant replay or the performance overlay.') }
 )
 
+# 은행·공공기관 사이트가 설치를 요구하는 보안 프로그램 (실행 중인 것만 보여 줌, 지우라고 강요하지 않음)
+$KrSecApps = @(
+  @{ L = 'IPinside LWS Agent';        P = @('I3GProc', 'I3GMainSvc') },
+  @{ L = 'Veraport';                  P = @('veraport', 'veraport-x64') },
+  @{ L = 'Delfino';                   P = @('delfino') },
+  @{ L = 'WIZVERA Process Manager';   P = @('wpmsvc') },
+  @{ L = 'MagicLine4NX';              P = @('MagicLine4NX', 'MagicLine4NXServices') },
+  @{ L = 'INISAFE CrossWeb EX';       P = @('CrossEXService') },
+  @{ L = 'AnySign4PC';                P = @('AnySign4PC') }
+)
+
+function Get-KrSecRunning($Names) {
+  $out = @()
+  foreach ($k in $KrSecApps) {
+    $hit = $false
+    foreach ($n in @($Names)) { if (@($k.P | Where-Object { [string]$n -eq $_ }).Count -gt 0) { $hit = $true; break } }
+    if ($hit) { $out += $k.L }
+  }
+  return ,$out
+}
+
+# MagicLine4NX 1.0.0.1 ~ 1.0.0.26: 해킹에 실제로 악용된 취약점이 있는 버전 (AhnLab ASEC, 국가정보원 2023 경고)
+function Test-MagicLineVulnerable([string]$Ver) {
+  $v = $null
+  if (-not [version]::TryParse(($Ver -replace ',', '.' -replace '\s', ''), [ref]$v)) { return $false }
+  return ($v -ge [version]'1.0.0.1' -and $v -le [version]'1.0.0.26')
+}
+
+function Get-MagicLineVersion {
+  $dirs = @()
+  foreach ($pf in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) { if ($pf) { $dirs += (Join-Path $pf 'DreamSecurity\MagicLine4NX') } }
+  foreach ($d in $dirs) {
+    if (-not (Test-Path -LiteralPath $d)) { continue }
+    foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter 'MagicLine4NX*.exe' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Uninstall' } | Sort-Object Name)) {
+      $fv = [string]$f.VersionInfo.FileVersion
+      if ($fv) { return $fv }
+    }
+  }
+  return $null
+}
+
 function Test-StartupApproved([string]$ApprovedKey, [string]$Name) {
   try {
     $v = (Get-ItemProperty -LiteralPath $ApprovedKey -Name $Name -ErrorAction Stop).$Name
@@ -2136,6 +2184,25 @@ function Invoke-BackgroundCheck {
     Add-Result $cat '알려진 상주 프로그램' $S_INFO ((Txt "{0}개 실행 중: {1}" "{0} running: {1}") -f $found.Count, ($found -join ', ')) $appAdv
   }
 
+  # --- 은행·공공기관 보안 프로그램 (정보) ---
+  $kr = Get-KrSecRunning @($rows | ForEach-Object { $_.Name })
+  if ($kr.Count -gt 0) {
+    $krMb = [math]::Round([double](($rows | Where-Object { $n = $_.Name; @($KrSecApps | Where-Object { $_.P -contains $n }).Count -gt 0 } | Measure-Object -Property MemMB -Sum).Sum))
+    Add-Result $cat '은행·공공기관 보안 프로그램' $S_INFO ((Txt "{0}개 실행 중: {1} (램 약 {2}MB)" "{0} running: {1} (RAM about {2}MB)") -f $kr.Count, ($kr -join ', '), $krMb) (Txt '은행·홈택스 같은 사이트가 설치하라고 한 프로그램들로, 켜 둔 채로 늘 실행됩니다. 필요한 프로그램이니 함부로 끄지 마세요. 그런 사이트를 거의 쓰지 않는다면 [설정 → 앱 → 설치된 앱]에서 지워도 되고, 나중에 사이트에 들어가면 다시 설치하라고 안내합니다.' 'Programs that sites such as Korean banks or Hometax asked you to install; they keep running all the time. They are needed for those sites, so do not just kill them. If you rarely use such sites, you can remove them in [Settings → Apps → Installed apps]; the site will ask you to install them again when you visit.')
+  }
+
+  # --- MagicLine4NX 취약 버전 (파일 버전만 읽음) ---
+  $mlv = Get-MagicLineVersion
+  if ($mlv) {
+    Add-Raw 'MagicLine4NX' ("FileVersion={0}" -f $mlv)
+    if (Test-MagicLineVulnerable $mlv) {
+      Add-Result $cat 'MagicLine4NX 버전' $S_BAD ((Txt "{0} (해킹에 악용된 보안 취약점이 있는 버전 1.0.0.1~1.0.0.26)" "{0} (a version with a security hole that was exploited by hackers: 1.0.0.1-1.0.0.26)") -f $mlv) (Txt '은행·공공기관 공동인증서 프로그램(드림시큐리티)입니다. 이 버전은 해킹 조직이 실제로 악용해 국가정보원과 안랩이 2023년에 업데이트하거나 지우라고 경고했습니다. [설정 → 앱 → 설치된 앱]에서 MagicLine4NX를 지우세요. 필요하면 은행 사이트에 들어갈 때 최신 버전이 다시 설치됩니다.' 'A certificate program (DreamSecurity) used by Korean banks and government sites. This version was actually exploited by a hacking group, and in 2023 the National Intelligence Service and AhnLab warned users to update or remove it. Remove MagicLine4NX in [Settings → Apps → Installed apps]. If you need it, the latest version is installed again when you visit the bank site.')
+      Add-Link -Id 'apps-installed' -Title (Txt '설치된 앱 열기' 'Open Installed apps') -Target 'ms-settings:appsfeatures' -Note (Txt 'MagicLine4NX 같은 프로그램을 지울 수 있는 윈도우 설정 화면입니다.' 'The Windows settings page where you can remove programs such as MagicLine4NX.')
+    } else {
+      Add-Result $cat 'MagicLine4NX 버전' $S_OK ((Txt "{0} (알려진 취약 버전 아님)" "{0} (not a known vulnerable version)") -f $mlv) ''
+    }
+  }
+
   # --- 지금 CPU 사용량 ---
   $ignore = @('WmiPrvSE', 'powershell', 'conhost', 'csc', 'cvtres')
   $avSelf = @('MsMpEng', 'MpDefenderCoreService', 'NisSrv')
@@ -2200,6 +2267,79 @@ function Invoke-BackgroundCheck {
 # ============================================================
 # 8. 네트워크
 # ============================================================
+# 공유기(기본 게이트웨이)까지 핑을 20번 보내 응답 시간·손실·흔들림을 잼 (읽기만, 공유기 주소는 결과에 안 남김)
+function Get-DefaultGatewayInfo {
+  $best = $null
+  try {
+    $routes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Where-Object { [string]$_.NextHop -ne '0.0.0.0' })
+    foreach ($r in $routes) {
+      $ifc = $null
+      try { $ifc = Get-NetIPInterface -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4 -ErrorAction Stop } catch { }
+      if ($ifc -and [string]$ifc.ConnectionState -ne 'Connected') { continue }
+      $m = [int]$r.RouteMetric
+      if ($ifc) { $m += [int]$ifc.InterfaceMetric }
+      if (-not $best -or $m -lt $best.Metric) { $best = @{ Hop = [string]$r.NextHop; Index = [int]$r.InterfaceIndex; Metric = $m } }
+    }
+  } catch { }
+  return $best
+}
+
+function Measure-GatewayPing([string]$Hop, [int]$Count = 20) {
+  if ($env:PCDIAG_TESTMODE -eq '1' -and $env:PCDIAG_REALPING -ne '1') { return $null }
+  if (-not $Hop) { return $null }
+  $times = New-Object System.Collections.Generic.List[double]
+  $lost = 0
+  $p = New-Object System.Net.NetworkInformation.Ping
+  try {
+    for ($i = 0; $i -lt $Count; $i++) {
+      try {
+        $r = $p.Send($Hop, 1000)
+        if ($r.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $times.Add([double]$r.RoundtripTime) } else { $lost++ }
+      } catch { $lost++ }
+      Start-Sleep -Milliseconds 100
+    }
+  } finally { $p.Dispose() }
+  return (Get-PingStats $times.ToArray() $Count $lost)
+}
+
+function Get-PingStats([double[]]$Times, [int]$Sent, [int]$Lost) {
+  $st = @{ Sent = $Sent; Lost = $Lost; Avg = $null; Max = $null; Jitter = $null }
+  if ($Times -and $Times.Count -gt 0) {
+    $st.Avg = [Math]::Round((($Times | Measure-Object -Average).Average), 1)
+    $st.Max = [double](($Times | Measure-Object -Maximum).Maximum)
+    $j = 0.0
+    if ($Times.Count -gt 1) {
+      for ($i = 1; $i -lt $Times.Count; $i++) { $j += [Math]::Abs($Times[$i] - $Times[$i - 1]) }
+      $j = $j / ($Times.Count - 1)
+    }
+    $st.Jitter = [Math]::Round($j, 1)
+  }
+  return $st
+}
+
+# 판단만 따로 (테스트용). 반환: @{ Status; Found; Advice }
+function Get-PingVerdict($St, [bool]$IsWifi) {
+  $note = (Txt ' (PC ↔ 공유기 구간만 잰 값입니다. 인터넷 회사·게임 서버 쪽 핑은 따로입니다.)' ' (This measures only the PC ↔ router part. Ping to your internet provider or game servers is separate.)')
+  if (-not $St -or $St.Sent -le 0) { return @{ Status = $S_NA; Found = (Txt '재지 못했습니다.' 'Could not measure.'); Advice = '' } }
+  if ($St.Lost -ge $St.Sent) {
+    return @{ Status = $S_INFO; Found = (Txt '공유기가 핑에 응답하지 않았습니다.' 'The router did not answer pings.'); Advice = (Txt '일부 공유기는 보안 설정 때문에 핑에 답하지 않습니다. 인터넷이 잘 되면 문제 아닙니다.' 'Some routers do not answer pings because of their security settings. If the internet works, this is not a problem.') }
+  }
+  $lossPct = [Math]::Round(100.0 * $St.Lost / $St.Sent)
+  $found = ((Txt "평균 {0}ms, 최대 {1}ms, 흔들림 {2}ms, 손실 {3}% ({4}번 중)" "average {0}ms, max {1}ms, jitter {2}ms, loss {3}% (of {4})") -f $St.Avg, $St.Max, $St.Jitter, $lossPct, $St.Sent)
+  if ($IsWifi) {
+    $bad  = ($lossPct -ge 10 -or $St.Avg -gt 30 -or $St.Max -gt 150)
+    $warn = ($lossPct -gt 0 -or $St.Avg -gt 10 -or $St.Max -gt 60 -or $St.Jitter -gt 10)
+    $adv  = (Txt '와이파이는 거리·벽·전자레인지·이웃 와이파이 때문에 핑이 흔들릴 수 있습니다. 공유기와 가까이 두거나 5GHz로 연결하고, 게임은 가능하면 유선으로 연결하세요.' 'Wi-Fi ping can fluctuate because of distance, walls, microwaves or neighbors'' Wi-Fi. Move closer to the router or connect on 5GHz, and use a wired connection for gaming if possible.')
+  } else {
+    $bad  = ($lossPct -ge 10 -or $St.Avg -gt 10 -or $St.Max -gt 50)
+    $warn = ($lossPct -gt 0 -or $St.Avg -gt 3 -or $St.Max -gt 20 -or $St.Jitter -gt 3)
+    $adv  = (Txt '유선인데 공유기까지 핑이 높거나 손실이 있으면 랜선·공유기 포트·랜카드 절전 설정이 원인일 수 있습니다. 랜선이나 꽂는 포트를 바꿔 보고, 공유기를 껐다 켜 보세요. 점검하는 동안 큰 다운로드가 돌고 있었다면 그 때문일 수 있습니다.' 'On a wired connection, high ping or loss to the router can come from the LAN cable, the router port or network card power saving. Try another cable or port and restart the router. A large download running during the check can also cause this.')
+  }
+  if ($bad) { return @{ Status = $S_BAD; Found = $found + $note; Advice = $adv } }
+  if ($warn) { return @{ Status = $S_WARN; Found = $found + $note; Advice = $adv } }
+  return @{ Status = $S_OK; Found = $found; Advice = '' }
+}
+
 function Invoke-NetworkCheck {
   $cat = '네트워크'
   $adapters = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceDescription -notmatch 'Bluetooth' })
@@ -2297,6 +2437,24 @@ function Invoke-NetworkCheck {
       } else {
         Add-Result $cat $item $S_OK ((Txt "{0} 대역에 연결되어 있습니다 ({1})." "Connected on the {0} band ({1}).") -f $bandText, $statusText) ''
       }
+    }
+  }
+
+  # 공유기까지 핑
+  $gw = Get-DefaultGatewayInfo
+  if ($gw) {
+    $gwWifi = $false
+    foreach ($a in $adapters) {
+      if ([int]$a.ifIndex -eq $gw.Index) {
+        $gwWifi = ([string]$a.PhysicalMediaType -match '802\.11|Wireless') -or ([string]$a.InterfaceDescription -match 'Wi-?Fi|Wireless|WLAN|802\.11')
+      }
+    }
+    $st = Measure-GatewayPing $gw.Hop
+    if ($st) {
+      if ($gwWifi) { $kindTxt = 'wifi' } else { $kindTxt = 'wired' }
+      Add-Raw (Txt '공유기까지 핑 (주소 제외)' 'Ping to router (address excluded)') ("kind={0} sent={1} lost={2} avg={3} max={4} jitter={5}" -f $kindTxt, $st.Sent, $st.Lost, $st.Avg, $st.Max, $st.Jitter)
+      $v = Get-PingVerdict $st $gwWifi
+      Add-Result $cat '공유기까지 핑' $v.Status $v.Found $v.Advice
     }
   }
 }
