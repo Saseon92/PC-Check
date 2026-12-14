@@ -11,6 +11,7 @@ PC 상태를 읽어 쉬운 말로 보고서를 만들고, 원하는 설정만 �
 - **Read-only diagnosis.** Checking never changes any setting.
 - Checks hardware and settings: CPU, RAM (speed, dual channel), GPU and PCIe link, disks (health, PCIe link, TRIM), display (resolution, refresh rate, color depth), power plan, game mode, network adapter and more.
 - HTML report in the browser plus a TXT result file.
+  - **Show only problems** button, and a **Copy summary** button for pasting a short summary to an AI or a community.
 - **Compares with the last run** and shows what changed (better / worse).
 - **Fix window**: choose items yourself, or use "auto optimize" for safe items only.
   - Original values are backed up before any change, and every change can be undone.
