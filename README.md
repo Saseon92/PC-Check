@@ -18,7 +18,7 @@ PC 상태를 읽어 쉬운 말로 보고서를 만들고, 원하는 설정만 �
   - Display changes are tested first and revert after 15 seconds unless you press "Keep".
 - **Privacy**: result files never contain Wi-Fi names, serial numbers, user name or computer name.
 - No kernel drivers, no external programs, never touches the BIOS.
-- Guesses are marked as "(추정)" (estimated).
+- Guesses are marked as "(estimated)" / "(추정)".
 
 ## How to run
 
@@ -29,7 +29,9 @@ PC 상태를 읽어 쉬운 말로 보고서를 만들고, 원하는 설정만 �
 
 Requirements: Windows 10/11, Windows PowerShell 5.1 (built into Windows).
 
-The user interface and reports are in Korean.
+**Languages: English and Korean.** The language follows Windows at first. To change it, press **Language / 언어** at the bottom of the fix window (saved for the next run). You can also start it with `-Lang en` or `-Lang ko`.
+
+화면과 보고서는 한국어·영어를 지원합니다. 고치기 창의 [Language / 언어] 버튼으로 바꿀 수 있습니다.
 
 ## Files
 
@@ -37,4 +39,4 @@ The user interface and reports are in Korean.
 |---|---|
 | `PC-Check-Start.bat` | Launcher |
 | `pc-check.ps1` | Main script |
-| `README.txt` | Quick guide (Korean) |
+| `README.txt` | Quick guide (Korean, with a short English part) |
